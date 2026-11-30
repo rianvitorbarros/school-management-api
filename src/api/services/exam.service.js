@@ -6,6 +6,7 @@ const ClassGrade = require('../models/grade.model');
 const Class = require('../models/class.model');
 const Periodo = require('../models/periodo.model');
 const SchoolYearService = require('./schoolyear.service');
+const AuditLog = require('../models/auditLog.model');
 const mongoose = require('mongoose');
 const crypto = require('crypto');
 const appEmitter = require('../../loaders/eventEmitter');
@@ -20,6 +21,26 @@ const getObjectIdString = (value) => {
     if (!value) return '';
     if (value._id) return String(value._id);
     return String(value);
+};
+
+// Provas nesses status ja foram impressas/corrigidas: o conteudo so muda
+// depois de "Reabrir para edicao" (e so se nao houver resultados).
+const LOCKED_EXAM_STATUSES = new Set(['PRINTED', 'GRADED']);
+// Campos que mudam o que foi impresso ou como a prova e corrigida.
+const LOCKED_CONTENT_FIELDS = [
+    'questions', 'totalValue', 'correctionType', 'title', 'applicationDate',
+    'subject_id', 'class_id', 'teacher_id', 'schoolyear_id', 'schoolYearId',
+];
+// O status e controlado pelo servidor (impressao, reabertura, notas); o
+// cliente so alterna entre rascunho e pronta.
+const CLIENT_SETTABLE_STATUSES = new Set(['DRAFT', 'READY']);
+
+/** Erro HTTP com codigo legivel pelo app (ex.: EXAM_LOCKED). */
+const httpErrorWithCode = (message, statusCode, code, details = {}) => {
+    const error = createHttpError(message, statusCode);
+    error.code = code;
+    Object.assign(error, details);
+    return error;
 };
 
 const toBooleanQuery = (value) => {
@@ -1055,7 +1076,40 @@ class ExamService {
             throw new Error('Prova não encontrada.');
         }
 
-        Object.assign(exam, updateData);
+        const changes = { ...(updateData || {}) };
+        // Campos controlados pelo servidor nunca vem do cliente.
+        delete changes._id;
+        delete changes.school_id;
+        delete changes.printedAt;
+        delete changes.printRevision;
+        delete changes.reopenHistory;
+        delete changes.settings;
+        if (
+            changes.status !== undefined &&
+            !(CLIENT_SETTABLE_STATUSES.has(exam.status) && CLIENT_SETTABLE_STATUSES.has(changes.status))
+        ) {
+            delete changes.status;
+        }
+
+        // A prova de notas de uma avaliacao do modo Canva (activityDesignId) nao
+        // tem conteudo impresso: o conteudo e o da atividade, e o servidor
+        // atualiza titulo/valor dela sempre que as notas sao lancadas.
+        const isCanvaGradesExam = Boolean(getObjectIdString(exam.activityDesignId));
+        if (LOCKED_EXAM_STATUSES.has(exam.status) && !isCanvaGradesExam) {
+            const blocked = LOCKED_CONTENT_FIELDS.filter((field) =>
+                Object.prototype.hasOwnProperty.call(changes, field));
+            if (blocked.length > 0) {
+                throw httpErrorWithCode(
+                    'Esta prova ja foi impressa ou corrigida e nao pode mais ser alterada. '
+                    + 'Use "Reabrir para edicao" (so e possivel enquanto nao houver resultados).',
+                    409,
+                    'EXAM_LOCKED',
+                    { fields: blocked },
+                );
+            }
+        }
+
+        Object.assign(exam, changes);
 
         if (
             Object.prototype.hasOwnProperty.call(updateData, 'termId') ||
@@ -1066,9 +1120,9 @@ class ExamService {
         ) {
             const termContext = await this.resolveExamTermContext({
                 schoolId,
-                termId: updateData.termId || updateData.periodId || exam.termId || null,
+                termId: changes.termId || changes.periodId || exam.termId || null,
                 applicationDate: exam.applicationDate,
-                schoolYearId: exam.schoolyear_id || updateData.schoolYearId || null,
+                schoolYearId: exam.schoolyear_id || changes.schoolYearId || null,
             });
             exam.termId = termContext.termId || null;
             exam.termResolution = termContext.termResolution;
@@ -1228,10 +1282,32 @@ class ExamService {
             .allowDiskUse(true)
             .populate('class_id subject_id teacher_id termId reusedFromExamId reusedFromClassId reusedBy settings.evaluationId');
 
-        return Promise.all(exams.map(async (exam) => ({
-            ...this._serializeExamForList(exam, { includeQuestions }),
-            ...(await this._resolveStoredExamTermContext(exam, schoolId)),
-        })));
+        // Para as provas bloqueadas, o app mostra "Reabrir para edicao" so
+        // quando ainda nao ha resultados.
+        const locked = exams.filter((exam) =>
+            LOCKED_EXAM_STATUSES.has(exam.status) && !getObjectIdString(exam.activityDesignId));
+        const withResults = await this._examIdsWithResults(locked);
+
+        return Promise.all(exams.map(async (exam) => {
+            const examId = getObjectIdString(exam._id);
+            const isLocked = LOCKED_EXAM_STATUSES.has(exam.status)
+                && !getObjectIdString(exam.activityDesignId);
+            const hasResults = withResults.has(examId);
+            // Bimestre gravado na prova. O termId/termName do contexto podem ser
+            // so uma deducao pela data de aplicacao (provas antigas); o filtro
+            // por bimestre usa apenas o vinculado.
+            const storedTerm = exam.termId;
+            const linkedTermId = getObjectIdString(storedTerm) || null;
+            return {
+                ...this._serializeExamForList(exam, { includeQuestions }),
+                ...(await this._resolveStoredExamTermContext(exam, schoolId)),
+                linkedTermId,
+                linkedTermName: linkedTermId ? (storedTerm?.titulo || null) : null,
+                isLocked,
+                hasResults,
+                canReopen: isLocked && !hasResults,
+            };
+        }));
     }
 
     async getReusableExams(query, schoolId, actor = null) {
@@ -1317,6 +1393,167 @@ class ExamService {
 
         await Exam.updateOne({ _id: exam._id }, { $set: { sharing: normalized } });
         return { _id: String(exam._id), sharing: normalized };
+    }
+
+    /**
+     * Ids (string) das provas, entre [exams], que ja tem resultado: folha lida
+     * ou corrigida, nota na folha ou nota lancada no Diario. Essas nao podem
+     * ser reabertas para edicao.
+     */
+    async _examIdsWithResults(exams = []) {
+        const list = exams.filter(Boolean);
+        if (list.length === 0) return new Set();
+        const examIds = list.map((exam) => exam._id);
+        const withResults = new Set();
+
+        const sheetExamIds = await ExamSheet.distinct('exam_id', {
+            exam_id: { $in: examIds },
+            $or: [
+                { status: { $ne: 'PENDING' } },
+                { grade: { $ne: null } },
+                { 'answers.0': { $exists: true } },
+                { correctionDetails: { $ne: null } },
+            ],
+        });
+        sheetExamIds.forEach((id) => withResults.add(getObjectIdString(id)));
+
+        const examByEvaluation = new Map();
+        for (const exam of list) {
+            const evaluationId = getObjectIdString(exam.settings?.evaluationId);
+            if (evaluationId) examByEvaluation.set(evaluationId, getObjectIdString(exam._id));
+        }
+        if (examByEvaluation.size > 0) {
+            const gradedEvaluations = await ClassGrade.distinct('evaluation', {
+                evaluation: { $in: [...examByEvaluation.keys()] },
+                value: { $ne: null },
+            });
+            gradedEvaluations.forEach((evaluationId) => {
+                const examId = examByEvaluation.get(getObjectIdString(evaluationId));
+                if (examId) withResults.add(examId);
+            });
+        }
+
+        for (const exam of list) {
+            if (exam.status === 'GRADED') withResults.add(getObjectIdString(exam._id));
+        }
+        return withResults;
+    }
+
+    /**
+     * "Reabrir para edicao": volta a prova impressa para rascunho quando a
+     * impressao nao chegou a ser usada (ex.: cancelada na impressora). So vale
+     * enquanto nao houver resultados. As folhas geradas na impressao anterior
+     * (sem nenhuma leitura) sao descartadas, para que um QR Code antigo nao
+     * seja corrigido com o gabarito novo; a proxima impressao gera folhas novas.
+     */
+    async reopenExamForEditing(examId, schoolId, actor, { reason = null, requestMeta = {} } = {}) {
+        this._ensureValidObjectId(examId, 'ID da prova');
+        const exam = await Exam.findOne({ _id: examId, school_id: schoolId });
+        if (!exam) {
+            throw createHttpError('Prova nao encontrada.', 404);
+        }
+
+        await ensureClassAccess(actor, schoolId, getObjectIdString(exam.class_id));
+        const actorId = extractId(actor?.id || actor?._id);
+        if (!isPrivilegedActor(actor) && getObjectIdString(exam.teacher_id) !== actorId) {
+            throw createHttpError('So o professor da prova ou a coordenacao podem reabri-la.', 403);
+        }
+
+        if (getObjectIdString(exam.activityDesignId)) {
+            throw httpErrorWithCode(
+                'Avaliacoes do modo Canva continuam editaveis no editor; nao precisam ser reabertas.',
+                409,
+                'EXAM_NOT_LOCKED',
+            );
+        }
+        if (!LOCKED_EXAM_STATUSES.has(exam.status)) {
+            throw httpErrorWithCode('Esta prova ja esta liberada para edicao.', 409, 'EXAM_NOT_LOCKED');
+        }
+
+        const withResults = await this._examIdsWithResults([exam]);
+        if (withResults.has(getObjectIdString(exam._id))) {
+            throw httpErrorWithCode(
+                'Esta prova ja tem respostas, correcoes ou notas lancadas e nao pode ser reaberta. '
+                + 'Para mudar o conteudo, use "Duplicar".',
+                409,
+                'EXAM_HAS_RESULTS',
+            );
+        }
+
+        const previousStatus = exam.status;
+        const previous = {
+            status: previousStatus,
+            printedAt: exam.printedAt || null,
+            printRevision: exam.printRevision || 0,
+        };
+
+        // So folhas sem nenhum resultado (a checagem acima garante isso).
+        const removal = await ExamSheet.deleteMany({
+            exam_id: exam._id,
+            school_id: schoolId,
+            status: 'PENDING',
+            grade: null,
+            'answers.0': { $exists: false },
+        });
+        const invalidatedSheets = removal?.deletedCount || 0;
+
+        const now = new Date();
+        const cleanReason = reason ? String(reason).trim().slice(0, 500) || null : null;
+        exam.status = 'DRAFT';
+        exam.printedAt = null;
+        exam.printRevision = (exam.printRevision || 0) + 1;
+        exam.reopenHistory = [
+            ...(exam.reopenHistory || []),
+            {
+                at: now,
+                by: actorId || null,
+                previousStatus,
+                invalidatedSheets,
+                reason: cleanReason,
+            },
+        ];
+        await exam.save();
+
+        try {
+            await AuditLog.create({
+                school: schoolId,
+                actor: actorId,
+                entity: 'Exam',
+                entityId: exam._id,
+                action: 'UPDATE',
+                changes: {
+                    previous,
+                    current: {
+                        status: 'DRAFT',
+                        printedAt: null,
+                        printRevision: exam.printRevision,
+                        invalidatedSheets,
+                    },
+                },
+                reason: cleanReason || 'Prova reaberta para edicao apos impressao sem resultados.',
+                metadata: {
+                    ip: requestMeta.ip || undefined,
+                    userAgent: requestMeta.userAgent || undefined,
+                },
+            });
+        } catch (error) {
+            this._logWarn('Falha ao gravar a auditoria da reabertura da prova.', {
+                examId: getObjectIdString(exam._id),
+                error: error?.message || String(error),
+            });
+        }
+
+        this._logInfo('Prova reaberta para edicao.', {
+            examId: getObjectIdString(exam._id),
+            previousStatus,
+            invalidatedSheets,
+        });
+
+        return {
+            exam: await this.getExamByIdForResponse(exam._id, schoolId),
+            invalidatedSheets,
+            printRevision: exam.printRevision,
+        };
     }
 
     async getExamById(id, schoolId) {
@@ -1782,7 +2019,11 @@ class ExamService {
             });
         }
 
+        // A impressao foi apenas preparada: o navegador nao sabe se a folha saiu
+        // da impressora. Por isso a prova pode ser reaberta enquanto nao tiver
+        // resultados (reopenExamForEditing).
         exam.status = 'PRINTED';
+        exam.printedAt = new Date();
         await exam.save();
 
         return {
