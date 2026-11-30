@@ -94,7 +94,22 @@ const examSchema = new Schema({
         type: String,
         enum: ['DRAFT', 'READY', 'PRINTED', 'GRADED'],
         default: 'DRAFT'
-    }
+    },
+
+    // Quando a impressao foi preparada pela ultima vez. O navegador nao sabe
+    // se a impressora concluiu ou se a impressao foi cancelada.
+    printedAt: { type: Date, default: null },
+    // Sobe a cada reabertura: folhas e PDFs gerados antes ficam invalidos.
+    printRevision: { type: Number, default: 0 },
+    // Reaberturas para edicao (o registro completo fica no AuditLog).
+    reopenHistory: [{
+        _id: false,
+        at: { type: Date, required: true },
+        by: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+        previousStatus: { type: String, default: null },
+        invalidatedSheets: { type: Number, default: 0 },
+        reason: { type: String, default: null },
+    }],
 }, { timestamps: true });
 
 examSchema.index({ school_id: 1, class_id: 1, applicationDate: -1, createdAt: -1 });

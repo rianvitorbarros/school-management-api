@@ -29,6 +29,8 @@ router.post('/process-omr', verifyToken, examController.processOMRImage);
 router.get('/:id/sheets', examController.getSheetsByExam);
 
 router.put('/:id/sharing', examController.setSharing);
+// Prova impressa sem resultados volta a rascunho (impressao cancelada etc.).
+router.post('/:id/reopen', examController.reopenForEditing);
 router.put('/:id', examController.update);
 router.post('/:id/duplicate', examController.duplicate);
 

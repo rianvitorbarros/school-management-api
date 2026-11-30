@@ -724,10 +724,30 @@ class ExamController {
                 .normalize('NFD')
                 .replace(/[\u0300-\u036f]/g, '')
                 .toLowerCase();
+            if (error.code === 'EXAM_LOCKED') {
+                return res.status(409).json({ message: error.message, code: error.code, fields: error.fields || [] });
+            }
+            if (error.statusCode) {
+                return res.status(error.statusCode).json({ message: error.message, code: error.code });
+            }
             if (normalizedMessage.includes('nao pode mais ser alterada')) {
                 return res.status(403).json({ message: error.message });
             }
             res.status(400).json({ message: error.message });
+        }
+    }
+
+    async reopenForEditing(req, res) {
+        try {
+            const schoolId = req.user.school_id;
+            const result = await examService.reopenExamForEditing(req.params.id, schoolId, req.user, {
+                reason: req.body?.reason || null,
+                requestMeta: { ip: req.ip, userAgent: req.get ? req.get('user-agent') : undefined },
+            });
+            res.status(200).json(result);
+        } catch (error) {
+            console.error('ERRO AO REABRIR PROVA:', error.message);
+            res.status(error.statusCode || 400).json({ message: error.message, code: error.code });
         }
     }
 
