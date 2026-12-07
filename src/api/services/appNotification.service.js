@@ -94,6 +94,8 @@ function documentTypeLabel(value) {
     enrollment_status_declaration: 'Declaração Cursando',
     attendance_declaration: 'Declaração de Frequência Escolar',
     school_attendance_declaration: 'Declaração de Frequência Escolar',
+    pre_enrollment_declaration: 'Declaração de Pré-Matrícula',
+    seat_reservation_declaration: 'Declaração de Pré-Matrícula',
     student_attendance_declaration: 'Declaração de Frequência Escolar',
     transfer_declaration: 'Declaração de Transferência',
     transfer_statement: 'Declaração de Transferência',
