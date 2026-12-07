@@ -25,6 +25,32 @@ function classSnapshot(classDoc) {
 }
 function todayStart() { const now = new Date(); now.setHours(0, 0, 0, 0); return now; }
 function progressionKey(level, grade) { return `${level}::${normalizeGrade(grade)}`; }
+function gradeOrdinal(grade) {
+  const match = /^(\d+)º Ano$/i.exec(normalizeGrade(grade) || '');
+  return match ? Number(match[1]) : null;
+}
+// A school that adds a higher grade (e.g. opens the 9º Ano) keeps the old
+// "final grade" rule until someone edits it, so nobody can progress into
+// the new class. Point that out instead of silently hiding the class.
+function targetClassesAfterFinalGrade(progressions = [], targetClasses = []) {
+  const issues = new Map();
+  for (const rule of progressions) {
+    if (rule.progressionType !== 'TERMINAL' || rule.active === false) continue;
+    const finalOrdinal = gradeOrdinal(rule.fromGrade);
+    if (finalOrdinal == null) continue;
+    for (const item of targetClasses) {
+      if (item.level !== rule.level) continue;
+      const grade = normalizeGrade(item.grade, item.name);
+      const ordinal = gradeOrdinal(grade);
+      if (ordinal == null || ordinal <= finalOrdinal) continue;
+      const key = `${rule.level}::${normalizeGrade(rule.fromGrade)}::${grade}`;
+      const entry = issues.get(key) || { level: rule.level, finalGrade: normalizeGrade(rule.fromGrade), grade, classes: [] };
+      entry.classes.push(item.name);
+      issues.set(key, entry);
+    }
+  }
+  return [...issues.values()];
+}
 
 class ReEnrollmentService {
   async listProgressions(schoolId) { return AcademicProgression.find({ school_id: schoolId }).sort({ level: 1, fromGrade: 1 }).lean(); }
@@ -95,6 +121,9 @@ class ReEnrollmentService {
     const targetKeys = new Set(targetClasses.flatMap((item) => [progressionKey(item.level, normalizeGrade(item.grade, item.name)), progressionKey(item.level, item.grade)]));
     const progressionsWithoutTargetClass = progressions.filter((item) => item.progressionType !== 'TERMINAL' && !targetKeys.has(progressionKey(item.toLevel || item.level, item.toGrade))).map((item) => ({ level: item.toLevel || item.level, grade: item.toGrade }));
     if (progressionsWithoutTargetClass.length) issues.push({ code: 'NO_TARGET_CLASS', severity: 'warning', message: `${progressionsWithoutTargetClass.length} progressão(ões) ainda não possui(em) turma de destino.`, rules: progressionsWithoutTargetClass });
+    for (const item of targetClassesAfterFinalGrade(progressions, targetClasses)) {
+      issues.push({ code: 'TARGET_CLASS_AFTER_FINAL_GRADE', severity: 'warning', message: `${item.grade} (${item.level}) tem turma em ${period.academicYearTo} (${item.classes.join(', ')}), mas o ${item.finalGrade} está marcado como série final. Os alunos do ${item.finalGrade} não conseguem pedir rematrícula para essa série: edite a progressão do ${item.finalGrade}.`, rules: [item] });
+    }
     const publishedPlans = await require('../models/academicMonthlyFeePlan.model').find({ school_id: schoolId, academicYear: period.academicYearTo, publishedCents: { $ne: null } }).select('level grade shift').lean();
     const publishedKeys = new Set(publishedPlans.map((item) => `${item.level}::${normalizeGrade(item.grade)}::${item.shift}`));
     const missingPrices = targetClasses.filter((item) => {
@@ -251,3 +280,4 @@ class ReEnrollmentService {
   }
 }
 module.exports = new ReEnrollmentService();
+module.exports.targetClassesAfterFinalGrade = targetClassesAfterFinalGrade;
