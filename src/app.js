@@ -39,6 +39,7 @@ const expenseRoutes = require('./api/routes/expense.routes.js');
 const officialDocumentRequestRoutes = require('./api/routes/officialDocumentRequest.routes.js');
 const officialDocumentRoutes = require('./api/routes/officialDocument.routes.js');
 const absenceJustificationRequestRoutes = require('./api/routes/absenceJustificationRequest.routes.js');
+const lessonPlanRoutes = require('./api/routes/lessonPlan.routes.js');
 
 // ===================================================================
 // [NOVAS IMPORTAÇÕES]
@@ -141,6 +142,7 @@ app.use('/api/school-years', schoolYearRoutes);
 app.use('/api/terms', periodoRoutes); 
 app.use('/api/carga-horaria', cargaHorariaRoutes);
 app.use('/api/course-loads', courseLoadRoutes); 
+app.use('/api/lesson-plans', lessonPlanRoutes);
 
 // Financeiro e Integrações
 app.use('/api/invoices', invoiceRoutes);

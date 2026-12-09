@@ -16,6 +16,9 @@ class EventoController {
             res.status(201).json(newEvento);
         } catch (error) {
             console.error('❌ ERRO [EventoController.create]:', error.message);
+            if (error.statusCode) {
+                return res.status(error.statusCode).json({ message: error.message });
+            }
             // Trata erro de referência da escola
              if (error.message.includes('não pertence à sua escola')) {
                 return res.status(403).json({ message: error.message });
@@ -46,6 +49,9 @@ class EventoController {
             });
         } catch (error) {
             console.error('❌ ERRO [EventoController.createBulk]:', error.message);
+            if (error.statusCode) {
+                return res.status(error.statusCode).json({ message: error.message });
+            }
             if (error.message.includes('não pertence à sua escola')) {
                  return res.status(403).json({ message: error.message });
             }
@@ -95,6 +101,9 @@ class EventoController {
             res.status(200).json(updatedEvento);
         } catch (error) {
             console.error(`❌ ERRO [EventoController.update ${req.params.id}]:`, error.message);
+            if (error.statusCode) {
+                return res.status(error.statusCode).json({ message: error.message });
+            }
              if (error.message.includes('não pertence à sua escola') || error.message.includes('não encontrado para atualizar')) {
                 return res.status(404).json({ message: error.message });
             }
