@@ -745,8 +745,17 @@ class LessonPlanService {
         const { plan } = await this._loadPlan(id, actor);
         const comment = plan.comments.id(commentId);
         if (!comment) throw httpError(404, 'Comentário não encontrado.');
-        comment.resolved = body?.resolved !== false;
-        comment.resolvedAt = comment.resolved ? new Date() : null;
+        const resolved = body?.resolved !== false;
+        // Os comentários de uma semana/aula formam uma conversa: marcar um como resolvido encerra
+        // a conversa inteira (inclusive a resposta do professor), senão a resposta ficaria
+        // contando como "em aberto" para sempre. Reabrir afeta só o comentário escolhido.
+        const thread = (c) => (c.entryKey || null) === (comment.entryKey || null);
+        const targets = resolved ? plan.comments.filter((c) => !c.resolved && thread(c)) : [comment];
+        const now = new Date();
+        for (const c of targets) {
+            c.resolved = resolved;
+            c.resolvedAt = resolved ? now : null;
+        }
         await plan.save();
         return this._detail(plan);
     }

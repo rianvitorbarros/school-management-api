@@ -336,3 +336,22 @@ test('comentario da coordenacao numa semana especifica', async (t) => {
     const resolved = await lessonPlanService.setCommentResolved(plan._id, commentId, { resolved: true }, teacher);
     assert.equal(resolved.summary.openComments, 0);
 });
+
+test('resolver um comentario encerra a conversa da semana, inclusive a resposta do professor', async (t) => {
+    const plan = newPlan({ status: 'changes_requested' });
+    installHarness(t, { plan });
+
+    await lessonPlanService.addComment(plan._id, { entryKey: 'W2026-05-04', text: 'Incluir diagnóstica' }, coordinator);
+    await lessonPlanService.addComment(plan._id, { text: 'Comentário geral do plano' }, coordinator);
+    const reply = await lessonPlanService.addComment(plan._id, { entryKey: 'W2026-05-04', text: 'Incluí na semana 1.' }, teacher);
+    assert.equal(reply.summary.openComments, 3);
+
+    const first = plan.comments[0]._id;
+    const resolved = await lessonPlanService.setCommentResolved(plan._id, first, { resolved: true }, teacher);
+    assert.equal(resolved.summary.openComments, 1, 'só o comentário de outra conversa continua aberto');
+    assert.equal(plan.comments[2].resolved, true);
+    assert.equal(plan.comments[1].resolved, false);
+
+    const reopened = await lessonPlanService.setCommentResolved(plan._id, first, { resolved: false }, coordinator);
+    assert.equal(reopened.summary.openComments, 2, 'reabrir afeta só o comentário escolhido');
+});
