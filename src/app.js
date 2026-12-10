@@ -35,6 +35,7 @@ const technicalModuleRecordRoutes = require('./api/routes/technicalModuleRecord.
 const technicalClassMovementRoutes = require('./api/routes/technicalClassMovement.routes.js');
 const resourceOccupancyRoutes = require('./api/routes/resourceOccupancy.routes.js');
 const dashboardRoutes = require('./api/routes/dashboard.routes');
+const teacherOverviewRoutes = require('./api/routes/teacherOverview.routes');
 const expenseRoutes = require('./api/routes/expense.routes.js');
 const officialDocumentRequestRoutes = require('./api/routes/officialDocumentRequest.routes.js');
 const officialDocumentRoutes = require('./api/routes/officialDocument.routes.js');
@@ -149,6 +150,7 @@ app.use('/api/assistant', assistantRoutes);
 app.use('/api/negotiations', negotiationRoutes);
 app.use('/api/whatsapp', whatsappRoutes);
 app.use('/api/dashboard', dashboardRoutes);
+app.use('/api/teacher', teacherOverviewRoutes);
 
 // Avaliações
 app.use('/api/assessments', assessmentRoutes); 
