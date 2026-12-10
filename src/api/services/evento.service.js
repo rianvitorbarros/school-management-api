@@ -25,6 +25,30 @@ class EventoService {
     }
 
     /**
+     * Data final (eventos de vários dias, ex.: Recesso) não pode ser anterior
+     * à data inicial. Data final vazia vira `null` (evento de um dia).
+     */
+    _normalizeDateRange(eventoData, existing = null) {
+        if (!Object.prototype.hasOwnProperty.call(eventoData, 'endDate')) return;
+        if (!eventoData.endDate) {
+            eventoData.endDate = null;
+            return;
+        }
+        const start = new Date(eventoData.date || existing?.date);
+        const end = new Date(eventoData.endDate);
+        if (Number.isNaN(end.getTime())) {
+            const error = new Error('Data final do evento inválida.');
+            error.statusCode = 400;
+            throw error;
+        }
+        if (!Number.isNaN(start.getTime()) && end < start) {
+            const error = new Error('A data final não pode ser anterior à data inicial.');
+            error.statusCode = 400;
+            throw error;
+        }
+    }
+
+    /**
      * Cria um novo evento (singular).
      */
     async createEvento(eventoData, schoolId) { // [MODIFICADO] Recebe schoolId
@@ -34,6 +58,7 @@ class EventoService {
         };
 
         await this._validateReferences(dataToCreate, schoolId); // Valida referências
+        this._normalizeDateRange(dataToCreate);
 
         try {
             const newEvento = new Evento(dataToCreate);
@@ -61,6 +86,7 @@ class EventoService {
         // 1. Pré-validação de todas as referências (classId, etc.)
         for (const evento of eventosWithSchool) {
             await this._validateReferences(evento, schoolId);
+            this._normalizeDateRange(evento);
         }
 
         let createdEventos = [];
@@ -101,7 +127,12 @@ class EventoService {
             dateFilter.$lte = new Date(filter.endDate); 
         }
         if (Object.keys(dateFilter).length > 0) {
-            query.date = dateFilter;
+            // Evento de vários dias (endDate) entra quando o intervalo dele
+            // cruza o filtro, mesmo tendo começado antes do startDate.
+            const spanning = { endDate: { $ne: null } };
+            if (dateFilter.$lte) spanning.date = { $lte: dateFilter.$lte };
+            if (dateFilter.$gte) spanning.endDate = { $ne: null, $gte: dateFilter.$gte };
+            query.$and = [{ $or: [{ date: dateFilter }, spanning] }];
         }
 
         // --- 2. Filtro de Contexto (Turma OU Escola) ---
@@ -153,6 +184,8 @@ class EventoService {
         if (updateData.classId) {
              await this._validateReferences(updateData, schoolId);
         }
+
+        this._normalizeDateRange(updateData, existingEvento);
 
         // Garante que o school_id não pode ser alterado
         delete updateData.school_id;

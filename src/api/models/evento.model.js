@@ -11,7 +11,7 @@ const eventoSchema = new Schema({
     eventType: { 
         type: String,
         required: true,
-        enum: ['Prova', 'Simulado', 'Trabalho', 'Feriado', 'Evento Escolar', 'Outro'],
+        enum: ['Prova', 'Simulado', 'Trabalho', 'Feriado', 'Recesso', 'Evento Escolar', 'Outro'],
         default: 'Outro'
     },
     description: { 
@@ -33,7 +33,13 @@ const eventoSchema = new Schema({
         required: true,
         index: true
     },
-    startTime: { type: String, trim: true }, 
+    // Último dia de um evento de vários dias (ex.: Recesso de 13/05 a 17/05).
+    // Ausente = evento de um dia só (o próprio `date`).
+    endDate: {
+        type: Date,
+        default: null
+    },
+    startTime: { type: String, trim: true },
     endTime: { type: String, trim: true }, 
 
     // --- Vínculos (Opcionais) ---
