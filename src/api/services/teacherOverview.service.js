@@ -4,7 +4,7 @@
 // precisa ver ao abrir o sistema (agenda, turmas, pendencias, calendario e
 // aniversariantes). As regras ficam em funcoes puras, testadas sem banco.
 
-const Horario = require('../models/horario.model');
+const horarioService = require('./horario.service');
 const Periodo = require('../models/periodo.model');
 const Attendance = require('../models/attendance.model');
 const Enrollment = require('../models/enrollment.model');
@@ -261,13 +261,16 @@ async function getOverview({ schoolId, teacherId, now = new Date() }) {
     isCurrent: termStartKey <= todayKey && termEndKey >= todayKey,
   };
 
-  const horarios = await Horario.find({ school_id: schoolId, teacherId, termId: term._id })
-    .populate('classId', 'name status')
-    .populate('subjectId', 'name')
-    .lean();
+  // Usa a grade EFETIVA do periodo (a mesma da Grade Horaria): em escolas com
+  // "grade unica no ano" os horarios ficam gravados num periodo anterior e sao
+  // herdados pelos seguintes, entao buscar so pelo termId atual vem vazio.
+  const horarios = await horarioService.resolveEffectiveHorarios(
+    { teacherId: String(teacherId), termId: String(term._id) },
+    schoolId,
+  );
 
   const lessons = horarios
-    .filter((h) => h.classId)
+    .filter((h) => h.classId && h.classId.status !== 'Encerrada' && h.classId.status !== 'Cancelada')
     .map((h) => ({
       id: idOf(h._id),
       classId: idOf(h.classId),

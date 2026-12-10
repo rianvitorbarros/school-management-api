@@ -78,7 +78,6 @@ test('birthdays: today first, wraps the year and computes the age turned', () =>
 test('getOverview assembles agenda, classes, pendencies, events and birthdays', async () => {
   const models = {
     Periodo: require('../../api/models/periodo.model'),
-    Horario: require('../../api/models/horario.model'),
     Enrollment: require('../../api/models/enrollment.model'),
     Attendance: require('../../api/models/attendance.model'),
     Evaluation: require('../../api/models/evaluation.model'),
@@ -90,7 +89,7 @@ test('getOverview assembles agenda, classes, pendencies, events and birthdays', 
   const query = (rows) => { const q = { populate: () => q, select: () => q, sort: () => q, lean: async () => rows }; return q; };
   const data = {
     Periodo: [{ _id: 't4', titulo: '4º Bimestre', tipo: 'Letivo', dataInicio: new Date('2026-10-01T00:00:00Z'), dataFim: new Date('2026-12-19T00:00:00Z') }],
-    Horario: [
+    Horarios: [
       { _id: 'h1', classId: { _id: 'c7b', name: '7º Ano B' }, subjectId: { _id: 'm', name: 'Matemática' }, dayOfWeek: 3, startTime: '09:30', endTime: '10:20', room: 'Sala 12' },
       { _id: 'h2', classId: { _id: 'c8a', name: '8º Ano A' }, subjectId: { _id: 'm', name: 'Matemática' }, dayOfWeek: 4, startTime: '10:40', endTime: '11:30' },
     ],
@@ -102,6 +101,10 @@ test('getOverview assembles agenda, classes, pendencies, events and birthdays', 
     Evento: [{ _id: 'v1', title: 'Conselho de classe', eventType: 'Evento Escolar', date: new Date('2026-12-12T00:00:00Z'), startTime: '14:00' }],
   };
   const originals = [];
+  const horarioService = require('../../api/services/horario.service');
+  let horarioFilter = null;
+  originals.push([horarioService, 'resolveEffectiveHorarios', horarioService.resolveEffectiveHorarios]);
+  horarioService.resolveEffectiveHorarios = async (filter) => { horarioFilter = filter; return data.Horarios; };
   for (const [name, model] of Object.entries(models)) {
     if (name === 'ActivityCorrection') { originals.push([model, 'aggregate', model.aggregate]); model.aggregate = async () => [{ _id: 'c7b', count: 12, className: '7º Ano B' }]; continue; }
     originals.push([model, 'find', model.find]);
@@ -111,6 +114,7 @@ test('getOverview assembles agenda, classes, pendencies, events and birthdays', 
     const { getOverview } = require('../../api/services/teacherOverview.service');
     // 10/12/2026 12:00 em Sao Paulo.
     const out = await getOverview({ schoolId: '64b000000000000000000001', teacherId: '64b000000000000000000002', now: new Date('2026-12-10T15:00:00Z') });
+    assert.deepEqual(horarioFilter, { teacherId: '64b000000000000000000002', termId: 't4' }, 'usa a grade efetiva do periodo');
     assert.equal(out.today, '2026-12-10');
     assert.equal(out.term.title, '4º Bimestre');
     assert.equal(out.term.daysLeft, 9);
