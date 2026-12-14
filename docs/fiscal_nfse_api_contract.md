@@ -111,6 +111,8 @@ Resposta:
   "environment": "homologation",
   "provider": "simulated",
   "grouping": "per_invoice",
+  "issuer": { "legalName": "COLEGIO A SEMENTINHA LTDA", "cnpj": "45588698000146" },
+  "service": { "serviceListItem": "8.01", "series": "1" },
   "taker": { "type": "tutor", "tutorId": "...", "name": "Maria Oliveira", "cpf": "52998224725", "email": "...", "phone": "...", "relationship": "Mãe", "address": { "zipCode": "68515000" } },
   "takerOptions": [{ "tutorId": "...", "name": "...", "relationship": "Pai", "isFinancial": false }],
   "takerIssues": [{ "code": "TAKER_ZIPCODE_MISSING", "field": "address.zipCode", "message": "..." }],

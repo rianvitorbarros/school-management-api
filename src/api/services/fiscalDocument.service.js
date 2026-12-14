@@ -245,6 +245,8 @@ async function preview(schoolId, { studentId, invoiceIds, grouping, takerTutorId
     environment: fiscal.environment || 'homologation',
     provider: fiscal.provider || 'simulated',
     grouping: effectiveGrouping,
+    issuer: { legalName: context.school.legalName || context.school.name || '', cnpj: digitsOnly(context.school.cnpj) },
+    service: { serviceListItem: fiscal.taxation?.serviceListItem || '', series: fiscal.numbering?.series || '1' },
     taker,
     takerOptions: context.tutors.map((tutor) => ({
       tutorId: String(tutor._id),

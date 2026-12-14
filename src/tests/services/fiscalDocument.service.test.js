@@ -128,6 +128,8 @@ test('previa: responsavel financeiro, valores e uma nota por mensalidade', async
     assert.match(result.documents[0].description, /mensalidade de outubro\/2026 do\(a\) aluno\(a\) Ana Clara Oliveira, 2º Ano A/);
     assert.match(result.documents[0].description, /Desconto concedido: R\$ 50,00/);
     assert.equal(result.totalAmountCents, 170000);
+    assert.equal(result.issuer.legalName, 'Escola Teste Ltda');
+    assert.equal(result.service.series, '1');
   });
 });
 
