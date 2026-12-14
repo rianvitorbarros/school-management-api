@@ -17,6 +17,7 @@ const periodoRoutes = require('./api/routes/periodo.routes');
 const cargaHorariaRoutes = require('./api/routes/cargaHoraria.routes');
 const courseLoadRoutes = require('./api/routes/courseLoad.routes');
 const invoiceRoutes = require('./api/routes/invoice.routes.js');
+const fiscalRoutes = require('./api/routes/fiscal.routes.js');
 const webhookRoutes = require('./api/routes/webhook.routes.js');
 const assistantRoutes = require('./api/routes/assistant.routes.js');
 const negotiationRoutes = require('./api/routes/negotiation.routes.js'); 
@@ -147,6 +148,7 @@ app.use('/api/lesson-plans', lessonPlanRoutes);
 
 // Financeiro e Integrações
 app.use('/api/invoices', invoiceRoutes);
+app.use('/api/fiscal', fiscalRoutes); // NFS-e (emissao manual)
 app.use('/api/webhook', webhookRoutes); 
 app.use('/api/assistant', assistantRoutes); 
 app.use('/api/negotiations', negotiationRoutes);

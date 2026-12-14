@@ -1,0 +1,154 @@
+const mongoose = require('mongoose');
+
+const { Schema } = mongoose;
+
+const addressSnapshotSchema = new Schema(
+  {
+    street: String,
+    number: String,
+    complement: String,
+    neighborhood: String,
+    city: String,
+    state: String,
+    zipCode: String,
+    ibgeCityCode: String,
+  },
+  { _id: false }
+);
+
+const eventSchema = new Schema(
+  {
+    type: {
+      type: String,
+      enum: [
+        'requested',
+        'sent_to_provider',
+        'issued',
+        'rejected',
+        'retry_requested',
+        'cancel_requested',
+        'canceled',
+        'delivery_requested',
+      ],
+      required: true,
+    },
+    at: { type: Date, default: Date.now },
+    actor: { type: Schema.Types.ObjectId, ref: 'User' },
+    message: { type: String },
+  },
+  { _id: false }
+);
+
+/**
+ * Nota fiscal de servico (NFS-e) emitida para uma ou mais cobrancas pagas.
+ *
+ * Uma cobranca so pode estar em uma nota "ativa" (processando ou emitida):
+ * o indice unico parcial em `invoices` com `active: true` garante isso.
+ * Notas rejeitadas ou canceladas ficam no historico com `active: false`.
+ */
+const fiscalDocumentSchema = new Schema(
+  {
+    school_id: { type: Schema.Types.ObjectId, ref: 'School', required: true, index: true },
+    student: { type: Schema.Types.ObjectId, ref: 'Student', required: true, index: true },
+    tutor: { type: Schema.Types.ObjectId, ref: 'Tutor' },
+    invoices: [{ type: Schema.Types.ObjectId, ref: 'Invoice', required: true }],
+
+    kind: { type: String, enum: ['nfse'], default: 'nfse' },
+    status: {
+      type: String,
+      enum: ['processing', 'issued', 'rejected', 'canceled'],
+      default: 'processing',
+      index: true,
+    },
+    active: { type: Boolean, default: true },
+
+    environment: { type: String, enum: ['homologation', 'production'], required: true },
+    provider: { type: String, enum: ['simulated', 'national', 'municipal'], required: true },
+    externalId: { type: String },
+
+    number: { type: String },
+    series: { type: String },
+    verificationCode: { type: String },
+    issuedAt: { type: Date },
+    competence: { type: String, required: true }, // YYYY-MM
+
+    amountCents: { type: Number, required: true, min: 1 },
+    originalAmountCents: { type: Number },
+    discountCents: { type: Number, default: 0 },
+    lateFeesCents: { type: Number, default: 0 },
+    description: { type: String, required: true },
+
+    service: {
+      serviceListItem: String,
+      nationalTaxCode: String,
+      cnae: String,
+      issRate: Number,
+      issWithheld: Boolean,
+      taxRegime: String,
+    },
+    issuer: {
+      legalName: String,
+      cnpj: String,
+      municipalRegistration: String,
+      address: addressSnapshotSchema,
+    },
+    taker: {
+      type: { type: String, enum: ['tutor', 'student'] },
+      name: String,
+      cpf: String,
+      email: String,
+      phone: String,
+      address: addressSnapshotSchema,
+    },
+
+    request: {
+      requesterType: {
+        type: String,
+        enum: ['mother', 'father', 'guardian', 'student', 'school', 'other'],
+        default: 'guardian',
+      },
+      requesterName: { type: String, trim: true },
+      channel: {
+        type: String,
+        enum: ['whatsapp', 'counter', 'email', 'app', 'phone', 'other'],
+        default: 'counter',
+      },
+      note: { type: String, trim: true, maxlength: 500 },
+    },
+
+    delivery: {
+      channels: [{ type: String, enum: ['email', 'whatsapp', 'download'] }],
+      status: {
+        type: String,
+        enum: ['not_requested', 'pending', 'sent', 'failed'],
+        default: 'not_requested',
+      },
+    },
+
+    rejection: {
+      code: String,
+      message: String,
+    },
+    cancellation: {
+      reason: String,
+      canceledAt: Date,
+      canceledBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    },
+
+    pdfUrl: { type: String },
+    xml: { type: String, select: false },
+
+    events: { type: [eventSchema], default: [] },
+    createdBy: { type: Schema.Types.ObjectId, ref: 'User' },
+  },
+  { timestamps: true }
+);
+
+fiscalDocumentSchema.index(
+  { school_id: 1, invoices: 1 },
+  { unique: true, partialFilterExpression: { active: true }, name: 'one_active_fiscal_document_per_invoice' }
+);
+fiscalDocumentSchema.index({ school_id: 1, student: 1, createdAt: -1 });
+fiscalDocumentSchema.index({ school_id: 1, status: 1, createdAt: -1 });
+
+module.exports = mongoose.model('FiscalDocument', fiscalDocumentSchema);

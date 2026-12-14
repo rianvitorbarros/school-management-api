@@ -1,0 +1,278 @@
+const forge = require('node-forge');
+
+const School = require('../models/school.model');
+const { ApiError } = require('../utils/apiError');
+const secretBox = require('../utils/secretBox.util');
+const {
+  DEFAULT_DESCRIPTION_TEMPLATE,
+  buildReadiness,
+  digitsOnly,
+} = require('../utils/fiscalInvoice.util');
+
+const SCHOOL_FIELDS = 'name legalName cnpj municipalRegistration address fiscalConfig';
+
+const ALLOWED_CATEGORIES = ['tuition', 'enrollment', 'negotiation', 'material', 'uniform', 'event', 'other'];
+
+function notFound() {
+  return new ApiError({ message: 'Escola nao encontrada.', code: 'SCHOOL_NOT_FOUND', status: 404 });
+}
+
+function invalid(message, field) {
+  return new ApiError({ message, code: 'FISCAL_CONFIG_INVALID', status: 400, details: [{ field, message }] });
+}
+
+/** Configuracao sem segredos, com o checklist da tela. */
+function presentConfig(school) {
+  const fiscal = school.fiscalConfig || {};
+  const certificate = fiscal.certificate || {};
+  return {
+    schoolId: String(school._id),
+    issuer: {
+      legalName: school.legalName || null,
+      cnpj: school.cnpj || null,
+      municipalRegistration: school.municipalRegistration || null,
+      address: school.address || null,
+      ibgeCityCode: fiscal.issuer?.ibgeCityCode || null,
+      addressComplement: fiscal.issuer?.addressComplement || null,
+    },
+    environment: fiscal.environment || 'homologation',
+    provider: fiscal.provider || 'simulated',
+    taxation: {
+      taxRegime: fiscal.taxation?.taxRegime || null,
+      serviceListItem: fiscal.taxation?.serviceListItem || null,
+      nationalTaxCode: fiscal.taxation?.nationalTaxCode || null,
+      cnae: fiscal.taxation?.cnae || null,
+      issRate: Number.isFinite(fiscal.taxation?.issRate) ? fiscal.taxation.issRate : null,
+      issWithheld: Boolean(fiscal.taxation?.issWithheld),
+    },
+    rules: {
+      grouping: fiscal.rules?.grouping || 'per_invoice',
+      billableCategories: fiscal.rules?.billableCategories?.length
+        ? fiscal.rules.billableCategories
+        : ['tuition', 'enrollment', 'negotiation', 'other'],
+      includeLateFees: fiscal.rules?.includeLateFees !== false,
+      showDiscounts: fiscal.rules?.showDiscounts !== false,
+    },
+    descriptionTemplate: fiscal.descriptionTemplate || DEFAULT_DESCRIPTION_TEMPLATE,
+    numbering: {
+      series: fiscal.numbering?.series || '1',
+      nextNumber: fiscal.numbering?.nextNumber || null,
+    },
+    certificate: certificate.validUntil
+      ? {
+        subject: certificate.subject || null,
+        taxId: certificate.taxId || null,
+        validFrom: certificate.validFrom || null,
+        validUntil: certificate.validUntil,
+        uploadedAt: certificate.uploadedAt || null,
+        matchesSchoolCnpj: !certificate.taxId || digitsOnly(certificate.taxId) === digitsOnly(school.cnpj),
+      }
+      : null,
+    updatedAt: fiscal.updatedAt || null,
+    readiness: buildReadiness(school),
+  };
+}
+
+async function loadSchool(schoolId) {
+  const school = await School.findById(schoolId).select(SCHOOL_FIELDS).lean();
+  if (!school) throw notFound();
+  return school;
+}
+
+async function getConfig(schoolId) {
+  return presentConfig(await loadSchool(schoolId));
+}
+
+function pickString(value, field, maxLength = 200) {
+  if (value === undefined) return undefined;
+  if (value === null || value === '') return null;
+  if (typeof value !== 'string' || value.length > maxLength) throw invalid(`Campo ${field} invalido.`, field);
+  return value.trim();
+}
+
+/** Atualizacao parcial: so os campos enviados mudam. */
+function buildUpdate(payload = {}) {
+  const set = {};
+  const put = (path, value) => { if (value !== undefined) set[`fiscalConfig.${path}`] = value; };
+
+  if (payload.environment !== undefined) {
+    if (!['homologation', 'production'].includes(payload.environment)) throw invalid('Ambiente invalido.', 'environment');
+    put('environment', payload.environment);
+  }
+  if (payload.provider !== undefined) {
+    if (!['simulated', 'national', 'municipal'].includes(payload.provider)) throw invalid('Emissor invalido.', 'provider');
+    put('provider', payload.provider);
+  }
+
+  const issuer = payload.issuer || {};
+  const ibge = pickString(issuer.ibgeCityCode, 'issuer.ibgeCityCode', 7);
+  if (ibge && !/^\d{7}$/.test(ibge)) throw invalid('Codigo IBGE deve ter 7 digitos.', 'issuer.ibgeCityCode');
+  put('issuer.ibgeCityCode', ibge);
+  put('issuer.addressComplement', pickString(issuer.addressComplement, 'issuer.addressComplement', 120));
+
+  const taxation = payload.taxation || {};
+  if (taxation.taxRegime !== undefined) {
+    if (![null, 'simples_nacional', 'mei', 'lucro_presumido', 'lucro_real'].includes(taxation.taxRegime)) {
+      throw invalid('Regime tributario invalido.', 'taxation.taxRegime');
+    }
+    put('taxation.taxRegime', taxation.taxRegime);
+  }
+  put('taxation.serviceListItem', pickString(taxation.serviceListItem, 'taxation.serviceListItem', 10));
+  put('taxation.nationalTaxCode', pickString(taxation.nationalTaxCode, 'taxation.nationalTaxCode', 20));
+  put('taxation.cnae', pickString(taxation.cnae, 'taxation.cnae', 12));
+  if (taxation.issRate !== undefined) {
+    if (taxation.issRate === null) put('taxation.issRate', null);
+    else {
+      const rate = Number(taxation.issRate);
+      if (!Number.isFinite(rate) || rate < 0 || rate > 5) throw invalid('Aliquota de ISS deve estar entre 0 e 5%.', 'taxation.issRate');
+      put('taxation.issRate', rate);
+    }
+  }
+  if (taxation.issWithheld !== undefined) put('taxation.issWithheld', Boolean(taxation.issWithheld));
+
+  const rules = payload.rules || {};
+  if (rules.grouping !== undefined) {
+    if (!['per_invoice', 'per_request'].includes(rules.grouping)) throw invalid('Agrupamento invalido.', 'rules.grouping');
+    put('rules.grouping', rules.grouping);
+  }
+  if (rules.billableCategories !== undefined) {
+    const list = Array.isArray(rules.billableCategories) ? [...new Set(rules.billableCategories)] : null;
+    if (!list || list.some((item) => !ALLOWED_CATEGORIES.includes(item))) {
+      throw invalid('Categorias de cobranca invalidas.', 'rules.billableCategories');
+    }
+    put('rules.billableCategories', list);
+  }
+  if (rules.includeLateFees !== undefined) put('rules.includeLateFees', Boolean(rules.includeLateFees));
+  if (rules.showDiscounts !== undefined) put('rules.showDiscounts', Boolean(rules.showDiscounts));
+
+  put('descriptionTemplate', pickString(payload.descriptionTemplate, 'descriptionTemplate', 1000));
+
+  const numbering = payload.numbering || {};
+  put('numbering.series', pickString(numbering.series, 'numbering.series', 5));
+  if (numbering.nextNumber !== undefined) {
+    if (numbering.nextNumber === null) put('numbering.nextNumber', null);
+    else {
+      const next = Number(numbering.nextNumber);
+      if (!Number.isInteger(next) || next < 1) throw invalid('Proximo numero deve ser um inteiro positivo.', 'numbering.nextNumber');
+      put('numbering.nextNumber', next);
+    }
+  }
+  return set;
+}
+
+async function updateConfig(schoolId, payload, actorId) {
+  const set = buildUpdate(payload);
+  const school = await loadSchool(schoolId);
+
+  const nextEnvironment = set['fiscalConfig.environment'] || school.fiscalConfig?.environment || 'homologation';
+  if (nextEnvironment === 'production') {
+    const merged = { ...school, fiscalConfig: mergeDotted(school.fiscalConfig || {}, set) };
+    const readiness = buildReadiness(merged);
+    if (!readiness.canIssueProduction) {
+      throw new ApiError({
+        message: 'Ainda faltam itens para emitir notas com valor fiscal. Continue no ambiente de testes.',
+        code: 'FISCAL_NOT_READY_FOR_PRODUCTION',
+        status: 409,
+        blockingReasons: readiness.items.filter((item) => !item.done).map((item) => item.label),
+      });
+    }
+  }
+
+  set['fiscalConfig.updatedAt'] = new Date();
+  set['fiscalConfig.updatedBy'] = actorId;
+  const updated = await School.findByIdAndUpdate(schoolId, { $set: set }, { new: true, runValidators: true })
+    .select(SCHOOL_FIELDS)
+    .lean();
+  if (!updated) throw notFound();
+  return presentConfig(updated);
+}
+
+function mergeDotted(base, set) {
+  const clone = JSON.parse(JSON.stringify(base));
+  Object.entries(set).forEach(([path, value]) => {
+    const keys = path.replace(/^fiscalConfig\./, '').split('.');
+    let node = clone;
+    keys.slice(0, -1).forEach((key) => { node[key] = node[key] || {}; node = node[key]; });
+    node[keys[keys.length - 1]] = value;
+  });
+  return clone;
+}
+
+/** Le o PFX (e-CNPJ A1) e devolve os dados do certificado. */
+function inspectPfx(pfxBase64, password) {
+  let p12;
+  try {
+    const der = forge.util.decode64(String(pfxBase64 || '').replace(/^data:.*;base64,/, ''));
+    p12 = forge.pkcs12.pkcs12FromAsn1(forge.asn1.fromDer(der), String(password || ''));
+  } catch (error) {
+    throw new ApiError({
+      message: 'Nao foi possivel abrir o certificado. Confira o arquivo .pfx e a senha.',
+      code: 'FISCAL_CERTIFICATE_UNREADABLE',
+      status: 400,
+    });
+  }
+  const certBags = p12.getBags({ bagType: forge.pki.oids.certBag })[forge.pki.oids.certBag] || [];
+  const keyBags = p12.getBags({ bagType: forge.pki.oids.pkcs8ShroudedKeyBag })[forge.pki.oids.pkcs8ShroudedKeyBag] || [];
+  const certificate = certBags.map((bag) => bag.cert).find(Boolean);
+  if (!certificate || keyBags.length === 0) {
+    throw new ApiError({ message: 'O arquivo nao contem certificado com chave privada.', code: 'FISCAL_CERTIFICATE_NO_KEY', status: 400 });
+  }
+  const commonName = certificate.subject.getField('CN')?.value || '';
+  const taxIdMatch = commonName.match(/:(\d{14})$/);
+  return {
+    subject: commonName,
+    taxId: taxIdMatch ? taxIdMatch[1] : null,
+    validFrom: certificate.validity.notBefore,
+    validUntil: certificate.validity.notAfter,
+  };
+}
+
+async function uploadCertificate(schoolId, { pfxBase64, password } = {}, actorId) {
+  if (!pfxBase64 || !password) throw invalid('Envie o arquivo do certificado (.pfx) e a senha.', 'certificate');
+  const school = await loadSchool(schoolId);
+  const info = inspectPfx(pfxBase64, password);
+
+  if (info.validUntil <= new Date()) {
+    throw new ApiError({ message: 'Este certificado esta vencido.', code: 'FISCAL_CERTIFICATE_EXPIRED', status: 400 });
+  }
+  if (info.taxId && school.cnpj && digitsOnly(info.taxId) !== digitsOnly(school.cnpj)) {
+    throw new ApiError({
+      message: 'O CNPJ do certificado nao e o mesmo CNPJ cadastrado da escola.',
+      code: 'FISCAL_CERTIFICATE_CNPJ_MISMATCH',
+      status: 400,
+    });
+  }
+
+  const set = {
+    'fiscalConfig.certificate.encryptedPfx': secretBox.seal(String(pfxBase64).replace(/^data:.*;base64,/, '')),
+    'fiscalConfig.certificate.encryptedPassword': secretBox.seal(password),
+    'fiscalConfig.certificate.subject': info.subject,
+    'fiscalConfig.certificate.taxId': info.taxId,
+    'fiscalConfig.certificate.validFrom': info.validFrom,
+    'fiscalConfig.certificate.validUntil': info.validUntil,
+    'fiscalConfig.certificate.uploadedAt': new Date(),
+    'fiscalConfig.certificate.uploadedBy': actorId,
+  };
+  const updated = await School.findByIdAndUpdate(schoolId, { $set: set }, { new: true }).select(SCHOOL_FIELDS).lean();
+  return presentConfig(updated);
+}
+
+async function removeCertificate(schoolId) {
+  const updated = await School.findByIdAndUpdate(
+    schoolId,
+    { $unset: { 'fiscalConfig.certificate': '' } },
+    { new: true }
+  ).select(SCHOOL_FIELDS).lean();
+  if (!updated) throw notFound();
+  return presentConfig(updated);
+}
+
+module.exports = {
+  getConfig,
+  updateConfig,
+  uploadCertificate,
+  removeCertificate,
+  presentConfig,
+  buildUpdate,
+  inspectPfx,
+};

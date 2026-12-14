@@ -1,0 +1,317 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const mongoose = require('mongoose');
+const jwt = require('jsonwebtoken');
+
+const School = require('../../api/models/school.model');
+const Student = require('../../api/models/student.model');
+const Tutor = require('../../api/models/tutor.model');
+const Invoice = require('../../api/models/invoice.model');
+const Enrollment = require('../../api/models/enrollment.model');
+const FiscalDocument = require('../../api/models/fiscalDocument.model');
+const service = require('../../api/services/fiscalDocument.service');
+
+const id = () => new mongoose.Types.ObjectId();
+const VALID_CPF = '52998224725';
+
+/** Imita a cadeia do mongoose (select/populate/sort/lean...) e resolve com `value`. */
+function chain(value) {
+  const proxy = new Proxy(function noop() {}, {
+    get(_target, prop) {
+      if (prop === 'then') return (resolve, reject) => Promise.resolve(typeof value === 'function' ? value() : value).then(resolve, reject);
+      return () => proxy;
+    },
+  });
+  return proxy;
+}
+
+function fixture() {
+  const schoolId = id();
+  const studentId = id();
+  const motherId = id();
+  const fatherId = id();
+  const paidNov = { _id: id(), student: studentId, description: 'Mensalidade Novembro - Ana', value: 85000, status: 'paid', dueDate: new Date('2026-11-10T12:00:00Z'), paidAt: new Date('2026-11-08T12:00:00Z') };
+  const paidOct = { _id: id(), student: studentId, description: 'Mensalidade Outubro - Ana', value: 90000, paidAmount: 85000, status: 'paid', dueDate: new Date('2026-10-10T12:00:00Z') };
+  const openDec = { _id: id(), student: studentId, description: 'Mensalidade Dezembro - Ana', value: 85000, status: 'pending', dueDate: new Date('2026-12-10T12:00:00Z') };
+  const uniform = { _id: id(), student: studentId, description: 'Uniforme', value: 12000, status: 'paid', dueDate: new Date('2026-03-10T12:00:00Z') };
+  return {
+    schoolId,
+    studentId,
+    motherId,
+    fatherId,
+    invoices: { paidNov, paidOct, openDec, uniform },
+    school: {
+      _id: schoolId,
+      name: 'Escola Teste',
+      legalName: 'Escola Teste Ltda',
+      cnpj: '11222333000181',
+      municipalRegistration: '123',
+      address: { street: 'Rua B', number: '1', neighborhood: 'Centro', city: 'Parauapebas', state: 'PA', zipCode: '68515000' },
+      fiscalConfig: { environment: 'homologation', provider: 'simulated', rules: { billableCategories: ['tuition', 'enrollment', 'negotiation', 'other'] } },
+    },
+    student: {
+      _id: studentId,
+      fullName: 'Ana Clara Oliveira',
+      financialResp: 'TUTOR',
+      financialTutorId: motherId,
+      tutors: [{ tutorId: motherId, relationship: 'Mãe' }, { tutorId: fatherId, relationship: 'Pai' }],
+      address: { street: 'Rua A', neighborhood: 'Centro', city: 'Parauapebas', state: 'PA', cep: '68515-000' },
+    },
+    tutors: [
+      { _id: motherId, fullName: 'Maria Oliveira', cpf: '529.982.247-25', email: 'maria@example.com', phoneNumber: '94999990000', address: { street: 'Rua A', number: '120', neighborhood: 'Centro', city: 'Parauapebas', state: 'PA', cep: '68515-000' } },
+      { _id: fatherId, fullName: 'Joao Oliveira', cpf: '', address: { street: 'Rua A', neighborhood: 'Centro', city: 'Parauapebas', state: 'PA', cep: '' } },
+    ],
+    enrollments: [{ academicYear: 2026, class: { name: '2º Ano A' } }],
+  };
+}
+
+async function withStubs(data, fn, { activeDocs = [], onCreate } = {}) {
+  const originals = {
+    schoolFindById: School.findById,
+    schoolUpdate: School.findByIdAndUpdate,
+    studentFindOne: Student.findOne,
+    tutorFind: Tutor.find,
+    invoiceFind: Invoice.find,
+    enrollmentFind: Enrollment.find,
+    docFind: FiscalDocument.find,
+    docCreate: FiscalDocument.create,
+    docFindOne: FiscalDocument.findOne,
+  };
+  let simulated = 0;
+  const created = [];
+  School.findById = () => chain(data.school);
+  School.findByIdAndUpdate = () => chain(() => { simulated += 1; return { fiscalConfig: { numbering: { simulatedLast: simulated } } }; });
+  Student.findOne = () => chain(data.student);
+  Tutor.find = () => chain(data.tutors);
+  Invoice.find = (filter) => chain(Object.values(data.invoices).filter((inv) => filter._id.$in.map(String).includes(String(inv._id))));
+  Enrollment.find = () => chain(data.enrollments);
+  FiscalDocument.find = () => chain(activeDocs);
+  FiscalDocument.create = async (payload) => {
+    if (onCreate) onCreate(payload);
+    const doc = new FiscalDocument(payload);
+    doc.save = async () => doc;
+    created.push(doc);
+    return doc;
+  };
+  FiscalDocument.findOne = (filter) => chain(created.find((doc) => String(doc._id) === String(filter._id)) || null);
+  try {
+    await fn({ created });
+  } finally {
+    School.findById = originals.schoolFindById;
+    School.findByIdAndUpdate = originals.schoolUpdate;
+    Student.findOne = originals.studentFindOne;
+    Tutor.find = originals.tutorFind;
+    Invoice.find = originals.invoiceFind;
+    Enrollment.find = originals.enrollmentFind;
+    FiscalDocument.find = originals.docFind;
+    FiscalDocument.create = originals.docCreate;
+    FiscalDocument.findOne = originals.docFindOne;
+  }
+}
+
+test('previa: responsavel financeiro, valores e uma nota por mensalidade', async () => {
+  const data = fixture();
+  await withStubs(data, async () => {
+    const result = await service.preview(String(data.schoolId), {
+      studentId: String(data.studentId),
+      invoiceIds: [String(data.invoices.paidNov._id), String(data.invoices.paidOct._id)],
+    });
+    assert.equal(result.canIssue, true);
+    assert.equal(result.taker.name, 'Maria Oliveira');
+    assert.equal(result.taker.cpf, VALID_CPF);
+    assert.equal(result.taker.address.zipCode, '68515000');
+    assert.equal(result.documents.length, 2);
+    // ordenadas pelo vencimento: outubro primeiro
+    assert.equal(result.documents[0].competence, '2026-10');
+    assert.equal(result.documents[0].amountCents, 85000);
+    assert.equal(result.documents[0].discountCents, 5000);
+    assert.match(result.documents[0].description, /mensalidade de outubro\/2026 do\(a\) aluno\(a\) Ana Clara Oliveira, 2º Ano A/);
+    assert.match(result.documents[0].description, /Desconto concedido: R\$ 50,00/);
+    assert.equal(result.totalAmountCents, 170000);
+  });
+});
+
+test('previa agrupada: uma nota com as duas mensalidades', async () => {
+  const data = fixture();
+  await withStubs(data, async () => {
+    const result = await service.preview(String(data.schoolId), {
+      studentId: String(data.studentId),
+      invoiceIds: [String(data.invoices.paidNov._id), String(data.invoices.paidOct._id)],
+      grouping: 'per_request',
+    });
+    assert.equal(result.documents.length, 1);
+    assert.equal(result.documents[0].amountCents, 170000);
+    assert.equal(result.documents[0].competence, '2026-11');
+    assert.match(result.documents[0].description, /outubro\/2026, novembro\/2026/);
+  });
+});
+
+test('previa bloqueia mensalidade em aberto, uniforme e nota repetida', async () => {
+  const data = fixture();
+  const activeDocs = [{ _id: id(), invoices: [data.invoices.paidNov._id], number: 'SIM-000001', status: 'issued' }];
+  await withStubs(data, async () => {
+    const result = await service.preview(String(data.schoolId), {
+      studentId: String(data.studentId),
+      invoiceIds: [data.invoices.paidNov._id, data.invoices.openDec._id, data.invoices.uniform._id].map(String),
+    });
+    assert.equal(result.canIssue, false);
+    const codes = result.invoiceIssues.map((issue) => issue.code).sort();
+    assert.deepEqual(codes, ['INVOICE_ALREADY_HAS_DOCUMENT', 'INVOICE_CATEGORY_NOT_BILLABLE', 'INVOICE_NOT_PAID']);
+  }, { activeDocs });
+});
+
+test('previa com o pai como tomador aponta CPF e CEP faltando', async () => {
+  const data = fixture();
+  await withStubs(data, async () => {
+    const result = await service.preview(String(data.schoolId), {
+      studentId: String(data.studentId),
+      invoiceIds: [String(data.invoices.paidNov._id)],
+      takerTutorId: String(data.fatherId),
+    });
+    assert.equal(result.canIssue, false);
+    assert.deepEqual(result.takerIssues.map((issue) => issue.code), ['TAKER_CPF_MISSING', 'TAKER_ZIPCODE_MISSING']);
+    await assert.rejects(
+      service.preview(String(data.schoolId), { studentId: String(data.studentId), invoiceIds: [String(data.invoices.paidNov._id)], takerTutorId: String(id()) }),
+      (error) => error.code === 'FISCAL_TAKER_NOT_LINKED'
+    );
+  });
+});
+
+test('emissao no ambiente de testes gera numero SIM e registra quem pediu', async () => {
+  const data = fixture();
+  const actorId = String(id());
+  await withStubs(data, async ({ created }) => {
+    const result = await service.issue({ schoolId: String(data.schoolId), actorId }, {
+      studentId: String(data.studentId),
+      invoiceIds: [String(data.invoices.paidNov._id), String(data.invoices.paidOct._id)],
+      request: { requesterType: 'mother', channel: 'whatsapp', note: 'Para declaracao do IR' },
+      delivery: { channels: ['email', 'whatsapp', 'invalido'] },
+    });
+    assert.equal(result.documents.length, 2);
+    assert.equal(result.conflicts.length, 0);
+    const [first, second] = result.documents;
+    assert.equal(first.status, 'issued');
+    assert.equal(first.number, 'SIM-000001');
+    assert.equal(second.number, 'SIM-000002');
+    assert.equal(first.isSimulation, true);
+    assert.equal(first.taker.cpf, '***.982.247-**');
+    assert.equal(first.request.channel, 'whatsapp');
+    assert.deepEqual(first.delivery.channels, ['email', 'whatsapp']);
+    assert.equal(first.delivery.status, 'pending');
+    assert.deepEqual(first.events.map((event) => event.type), ['requested', 'delivery_requested', 'sent_to_provider', 'issued']);
+    assert.match(created[0].xml, /Documento de teste sem valor fiscal/);
+    assert.equal(created[0].taker.cpf, VALID_CPF);
+  });
+});
+
+test('emissao recusa quando ha pendencias', async () => {
+  const data = fixture();
+  await withStubs(data, async ({ created }) => {
+    await assert.rejects(
+      service.issue({ schoolId: String(data.schoolId), actorId: String(id()) }, {
+        studentId: String(data.studentId),
+        invoiceIds: [String(data.invoices.openDec._id)],
+      }),
+      (error) => error.code === 'FISCAL_CANNOT_ISSUE' && error.status === 422 && error.blockingReasons.length === 1
+    );
+    assert.equal(created.length, 0);
+  });
+});
+
+test('emissao em producao com emissor de testes e bloqueada antes de gravar', async () => {
+  const data = fixture();
+  data.school.fiscalConfig.environment = 'production';
+  await withStubs(data, async ({ created }) => {
+    await assert.rejects(
+      service.issue({ schoolId: String(data.schoolId), actorId: String(id()) }, {
+        studentId: String(data.studentId),
+        invoiceIds: [String(data.invoices.paidNov._id)],
+      }),
+      (error) => error.code === 'FISCAL_CANNOT_ISSUE'
+    );
+    assert.equal(created.length, 0);
+  });
+});
+
+test('rotas: secretaria emite, mas so a direcao altera a configuracao', async () => {
+  process.env.JWT_SECRET = 'fiscal-routes-isolated-secret';
+  const express = require('express');
+  const app = express();
+  app.use(express.json());
+  app.use('/api/fiscal', require('../../api/routes/fiscal.routes'));
+  const server = await new Promise((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
+  const base = `http://127.0.0.1:${server.address().port}/api/fiscal`;
+  const data = fixture();
+  const token = (roles) => jwt.sign({ id: String(id()), school_id: String(data.schoolId), roles }, process.env.JWT_SECRET);
+  const call = (path, roles, method = 'GET', body) => fetch(`${base}${path}`, {
+    method,
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token(roles)}` },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  try {
+    await withStubs(data, async () => {
+      const denied = await call('/config', ['Staff'], 'PATCH', { taxation: { issRate: 2 } });
+      assert.equal(denied.status, 403);
+      assert.equal((await denied.json()).code, 'FISCAL_PERMISSION_DENIED');
+
+      const professor = await call('/documents?studentId=' + data.studentId, ['Professor']);
+      assert.equal(professor.status, 403);
+
+      const preview = await call('/documents/preview', ['Staff'], 'POST', {
+        studentId: String(data.studentId),
+        invoiceIds: [String(data.invoices.paidNov._id)],
+      });
+      assert.equal(preview.status, 200);
+      assert.equal((await preview.json()).canIssue, true);
+
+      const config = await call('/config', ['Staff']);
+      assert.equal(config.status, 200);
+      const body = await config.json();
+      assert.equal(body.environment, 'homologation');
+      assert.equal(body.readiness.canIssueSimulation, true);
+    });
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('cancelamento exige motivo e libera a mensalidade', async () => {
+  const data = fixture();
+  const ctx = { schoolId: String(data.schoolId), actorId: String(id()) };
+  await withStubs(data, async ({ created }) => {
+    const { documents } = await service.issue(ctx, { studentId: String(data.studentId), invoiceIds: [String(data.invoices.paidNov._id)] });
+    await assert.rejects(service.cancel(ctx, documents[0].id, { reason: 'erro' }), (e) => e.code === 'FISCAL_CANCEL_REASON_REQUIRED');
+    const canceled = await service.cancel(ctx, documents[0].id, { reason: 'Responsavel pediu a nota em outro CPF' });
+    assert.equal(canceled.status, 'canceled');
+    assert.equal(created[0].active, false);
+    assert.equal(canceled.cancellation.reason, 'Responsavel pediu a nota em outro CPF');
+    await assert.rejects(service.cancel(ctx, documents[0].id, { reason: 'Responsavel pediu de novo, segunda vez' }), (e) => e.code === 'FISCAL_CANCEL_INVALID_STATUS');
+  });
+});
+
+test('nota recusada pelo emissor fica no historico e pode ser reenviada', async () => {
+  const data = fixture();
+  const ctx = { schoolId: String(data.schoolId), actorId: String(id()) };
+  const Simulated = require('../../api/gateways/fiscal/simulated.provider');
+  const originalIssue = Simulated.prototype.issue;
+  let fail = true;
+  Simulated.prototype.issue = async function issue(payload) {
+    if (fail) return { status: 'rejected', rejection: { code: 'E160', message: 'CEP do tomador invalido' } };
+    return originalIssue.call(this, payload);
+  };
+  try {
+    await withStubs(data, async ({ created }) => {
+      const { documents } = await service.issue(ctx, { studentId: String(data.studentId), invoiceIds: [String(data.invoices.paidNov._id)] });
+      assert.equal(documents[0].status, 'rejected');
+      assert.equal(documents[0].rejection.message, 'CEP do tomador invalido');
+      assert.equal(created[0].active, false);
+      fail = false;
+      const retried = await service.retry(ctx, documents[0].id);
+      assert.equal(retried.status, 'issued');
+      assert.equal(retried.number, 'SIM-000001');
+      assert.deepEqual(retried.events.map((e) => e.type), ['requested', 'sent_to_provider', 'rejected', 'retry_requested', 'sent_to_provider', 'issued']);
+    });
+  } finally {
+    Simulated.prototype.issue = originalIssue;
+  }
+});
