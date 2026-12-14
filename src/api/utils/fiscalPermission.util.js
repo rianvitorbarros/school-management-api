@@ -27,19 +27,19 @@ function canManage(user) {
 function getFiscalContext(req, { manage = false } = {}) {
   const user = req.user;
   if (!user || user.role === 'student') {
-    throw new ApiError({ message: 'Apenas usuarios da escola podem acessar as notas fiscais.', code: 'FISCAL_STAFF_REQUIRED', status: 403 });
+    throw new ApiError({ message: 'Apenas usuários da escola podem acessar as notas fiscais.', code: 'FISCAL_STAFF_REQUIRED', status: 403 });
   }
   const schoolId = user.school_id || user.schoolId;
   const actorId = user.id || user._id;
   if (!schoolId || !actorId) {
-    throw new ApiError({ message: 'Contexto da escola nao encontrado na sessao.', code: 'SCHOOL_CONTEXT_REQUIRED', status: 403 });
+    throw new ApiError({ message: 'Contexto da escola não encontrado na sessão.', code: 'SCHOOL_CONTEXT_REQUIRED', status: 403 });
   }
   const allowed = manage ? canManage(user) : canIssue(user);
   if (!allowed) {
     throw new ApiError({
       message: manage
-        ? 'Somente a direcao ou a coordenacao pode alterar a configuracao fiscal ou cancelar notas.'
-        : 'Seu perfil nao tem permissao para emitir notas fiscais.',
+        ? 'Somente a direção ou a coordenação pode alterar a configuração fiscal ou cancelar notas.'
+        : 'Seu perfil não tem permissão para emitir notas fiscais.',
       code: 'FISCAL_PERMISSION_DENIED',
       status: 403,
     });

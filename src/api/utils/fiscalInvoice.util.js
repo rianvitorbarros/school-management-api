@@ -137,26 +137,26 @@ function isValidCnpj(value) {
 /** Pendencias do tomador que impedem a emissao. */
 function evaluateTaker(taker) {
   if (!taker) {
-    return [{ code: 'TAKER_MISSING', field: 'taker', message: 'O aluno nao tem responsavel financeiro definido.' }];
+    return [{ code: 'TAKER_MISSING', field: 'taker', message: 'O aluno não tem responsável financeiro definido.' }];
   }
   const issues = [];
   const address = taker.address || {};
   if (!String(taker.name || '').trim()) {
-    issues.push({ code: 'TAKER_NAME_MISSING', field: 'name', message: 'Nome do responsavel nao informado.' });
+    issues.push({ code: 'TAKER_NAME_MISSING', field: 'name', message: 'Nome do responsável não informado.' });
   }
   if (!digitsOnly(taker.cpf)) {
-    issues.push({ code: 'TAKER_CPF_MISSING', field: 'cpf', message: 'CPF do responsavel nao informado.' });
+    issues.push({ code: 'TAKER_CPF_MISSING', field: 'cpf', message: 'CPF do responsável não informado.' });
   } else if (!isValidCpf(taker.cpf)) {
-    issues.push({ code: 'TAKER_CPF_INVALID', field: 'cpf', message: 'CPF do responsavel e invalido.' });
+    issues.push({ code: 'TAKER_CPF_INVALID', field: 'cpf', message: 'CPF do responsável é inválido.' });
   }
   if (!String(address.street || '').trim() || !String(address.neighborhood || '').trim()) {
-    issues.push({ code: 'TAKER_ADDRESS_INCOMPLETE', field: 'address', message: 'Endereco do responsavel incompleto (rua e bairro).' });
+    issues.push({ code: 'TAKER_ADDRESS_INCOMPLETE', field: 'address', message: 'Endereço do responsável incompleto (rua e bairro).' });
   }
   if (!String(address.city || '').trim() || !String(address.state || '').trim()) {
-    issues.push({ code: 'TAKER_CITY_MISSING', field: 'address.city', message: 'Cidade/UF do responsavel nao informada.' });
+    issues.push({ code: 'TAKER_CITY_MISSING', field: 'address.city', message: 'Cidade/UF do responsável não informada.' });
   }
   if (digitsOnly(address.zipCode).length !== 8) {
-    issues.push({ code: 'TAKER_ZIPCODE_MISSING', field: 'address.zipCode', message: 'CEP do responsavel ausente ou invalido.' });
+    issues.push({ code: 'TAKER_ZIPCODE_MISSING', field: 'address.zipCode', message: 'CEP do responsável ausente ou inválido.' });
   }
   return issues;
 }
@@ -166,7 +166,7 @@ function takerWarnings(taker) {
   if (!taker) return [];
   const warnings = [];
   if (!String(taker.email || '').trim()) {
-    warnings.push({ code: 'TAKER_EMAIL_MISSING', field: 'email', message: 'Responsavel sem e-mail: a nota nao podera ser enviada por e-mail.' });
+    warnings.push({ code: 'TAKER_EMAIL_MISSING', field: 'email', message: 'Responsável sem e-mail: a nota não poderá ser enviada por e-mail.' });
   }
   return warnings;
 }
@@ -188,18 +188,18 @@ function buildReadiness(school = {}, now = new Date()) {
   );
 
   const items = [
-    { key: 'issuer_identity', group: 'issuer', label: 'Razao social e CNPJ', done: Boolean(String(school.legalName || '').trim()) && isValidCnpj(school.cnpj) },
-    { key: 'municipal_registration', group: 'issuer', label: 'Inscricao municipal', done: Boolean(String(school.municipalRegistration || '').trim()) },
+    { key: 'issuer_identity', group: 'issuer', label: 'Razão social e CNPJ', done: Boolean(String(school.legalName || '').trim()) && isValidCnpj(school.cnpj) },
+    { key: 'municipal_registration', group: 'issuer', label: 'Inscrição municipal', done: Boolean(String(school.municipalRegistration || '').trim()) },
     {
-      key: 'issuer_address', group: 'issuer', label: 'Endereco com CEP e codigo IBGE',
+      key: 'issuer_address', group: 'issuer', label: 'Endereço com CEP e código IBGE',
       done: Boolean(address.street && address.city && address.state) && digitsOnly(address.zipCode).length === 8 && digitsOnly(issuer.ibgeCityCode).length === 7,
     },
-    { key: 'tax_regime', group: 'taxation', label: 'Regime tributario', done: Boolean(taxation.taxRegime) },
-    { key: 'service_item', group: 'taxation', label: 'Servico prestado (LC 116)', done: Boolean(String(taxation.serviceListItem || '').trim()) },
-    { key: 'national_tax_code', group: 'taxation', label: 'Codigo de tributacao nacional', done: Boolean(String(taxation.nationalTaxCode || '').trim()) },
-    { key: 'iss_rate', group: 'taxation', label: 'Aliquota de ISS', done: Number.isFinite(taxation.issRate) },
+    { key: 'tax_regime', group: 'taxation', label: 'Regime tributário', done: Boolean(taxation.taxRegime) },
+    { key: 'service_item', group: 'taxation', label: 'Serviço prestado (LC 116)', done: Boolean(String(taxation.serviceListItem || '').trim()) },
+    { key: 'national_tax_code', group: 'taxation', label: 'Código de tributação nacional', done: Boolean(String(taxation.nationalTaxCode || '').trim()) },
+    { key: 'iss_rate', group: 'taxation', label: 'Alíquota de ISS', done: Number.isFinite(taxation.issRate) },
     { key: 'description', group: 'rules', label: 'Texto da nota', done: true },
-    { key: 'certificate', group: 'emitter', label: 'Certificado digital valido', done: certificateValid },
+    { key: 'certificate', group: 'emitter', label: 'Certificado digital válido', done: certificateValid },
     { key: 'emitter', group: 'emitter', label: 'Emissor e numeracao', done: fiscal.provider && fiscal.provider !== 'simulated' && Number(fiscal.numbering?.nextNumber) > 0 },
   ];
 

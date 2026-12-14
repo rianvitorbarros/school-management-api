@@ -13,7 +13,7 @@ function getKey() {
   const raw = process.env.FISCAL_SECRET_KEY;
   if (!raw || String(raw).trim().length < 16) {
     throw new ApiError({
-      message: 'O servidor ainda nao tem a chave para guardar o certificado com seguranca (FISCAL_SECRET_KEY).',
+      message: 'O servidor ainda não tem a chave para guardar o certificado com segurança (FISCAL_SECRET_KEY).',
       code: 'FISCAL_SECRET_KEY_MISSING',
       status: 503,
     });

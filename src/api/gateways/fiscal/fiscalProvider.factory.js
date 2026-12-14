@@ -20,7 +20,7 @@ function createFiscalProvider(school) {
   if (provider === 'simulated') {
     if (environment === 'production') {
       throw new ApiError({
-        message: 'O emissor de testes nao pode ser usado em producao. Escolha o emissor da prefeitura nas configuracoes.',
+        message: 'O emissor de testes não pode ser usado em produção. Escolha o emissor da prefeitura nas configurações.',
         code: 'FISCAL_SIMULATED_IN_PRODUCTION',
         status: 409,
       });
@@ -29,7 +29,7 @@ function createFiscalProvider(school) {
   }
 
   throw new ApiError({
-    message: 'A integracao com este emissor ainda nao esta disponivel. Use o ambiente de testes por enquanto.',
+    message: 'A integração com este emissor ainda não está disponível. Use o ambiente de testes por enquanto.',
     code: 'FISCAL_PROVIDER_NOT_AVAILABLE',
     status: 501,
     meta: { provider },

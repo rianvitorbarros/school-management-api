@@ -14,7 +14,7 @@ const SCHOOL_FIELDS = 'name legalName cnpj municipalRegistration address fiscalC
 const ALLOWED_CATEGORIES = ['tuition', 'enrollment', 'negotiation', 'material', 'uniform', 'event', 'other'];
 
 function notFound() {
-  return new ApiError({ message: 'Escola nao encontrada.', code: 'SCHOOL_NOT_FOUND', status: 404 });
+  return new ApiError({ message: 'Escola não encontrada.', code: 'SCHOOL_NOT_FOUND', status: 404 });
 }
 
 function invalid(message, field) {
@@ -96,24 +96,24 @@ function buildUpdate(payload = {}) {
   const put = (path, value) => { if (value !== undefined) set[`fiscalConfig.${path}`] = value; };
 
   if (payload.environment !== undefined) {
-    if (!['homologation', 'production'].includes(payload.environment)) throw invalid('Ambiente invalido.', 'environment');
+    if (!['homologation', 'production'].includes(payload.environment)) throw invalid('Ambiente inválido.', 'environment');
     put('environment', payload.environment);
   }
   if (payload.provider !== undefined) {
-    if (!['simulated', 'national', 'municipal'].includes(payload.provider)) throw invalid('Emissor invalido.', 'provider');
+    if (!['simulated', 'national', 'municipal'].includes(payload.provider)) throw invalid('Emissor inválido.', 'provider');
     put('provider', payload.provider);
   }
 
   const issuer = payload.issuer || {};
   const ibge = pickString(issuer.ibgeCityCode, 'issuer.ibgeCityCode', 7);
-  if (ibge && !/^\d{7}$/.test(ibge)) throw invalid('Codigo IBGE deve ter 7 digitos.', 'issuer.ibgeCityCode');
+  if (ibge && !/^\d{7}$/.test(ibge)) throw invalid('Código IBGE deve ter 7 dígitos.', 'issuer.ibgeCityCode');
   put('issuer.ibgeCityCode', ibge);
   put('issuer.addressComplement', pickString(issuer.addressComplement, 'issuer.addressComplement', 120));
 
   const taxation = payload.taxation || {};
   if (taxation.taxRegime !== undefined) {
     if (![null, 'simples_nacional', 'mei', 'lucro_presumido', 'lucro_real'].includes(taxation.taxRegime)) {
-      throw invalid('Regime tributario invalido.', 'taxation.taxRegime');
+      throw invalid('Regime tributário inválido.', 'taxation.taxRegime');
     }
     put('taxation.taxRegime', taxation.taxRegime);
   }
@@ -124,7 +124,7 @@ function buildUpdate(payload = {}) {
     if (taxation.issRate === null) put('taxation.issRate', null);
     else {
       const rate = Number(taxation.issRate);
-      if (!Number.isFinite(rate) || rate < 0 || rate > 5) throw invalid('Aliquota de ISS deve estar entre 0 e 5%.', 'taxation.issRate');
+      if (!Number.isFinite(rate) || rate < 0 || rate > 5) throw invalid('Alíquota de ISS deve estar entre 0 e 5%.', 'taxation.issRate');
       put('taxation.issRate', rate);
     }
   }
@@ -132,13 +132,13 @@ function buildUpdate(payload = {}) {
 
   const rules = payload.rules || {};
   if (rules.grouping !== undefined) {
-    if (!['per_invoice', 'per_request'].includes(rules.grouping)) throw invalid('Agrupamento invalido.', 'rules.grouping');
+    if (!['per_invoice', 'per_request'].includes(rules.grouping)) throw invalid('Agrupamento inválido.', 'rules.grouping');
     put('rules.grouping', rules.grouping);
   }
   if (rules.billableCategories !== undefined) {
     const list = Array.isArray(rules.billableCategories) ? [...new Set(rules.billableCategories)] : null;
     if (!list || list.some((item) => !ALLOWED_CATEGORIES.includes(item))) {
-      throw invalid('Categorias de cobranca invalidas.', 'rules.billableCategories');
+      throw invalid('Categorias de cobrança inválidas.', 'rules.billableCategories');
     }
     put('rules.billableCategories', list);
   }
@@ -153,7 +153,7 @@ function buildUpdate(payload = {}) {
     if (numbering.nextNumber === null) put('numbering.nextNumber', null);
     else {
       const next = Number(numbering.nextNumber);
-      if (!Number.isInteger(next) || next < 1) throw invalid('Proximo numero deve ser um inteiro positivo.', 'numbering.nextNumber');
+      if (!Number.isInteger(next) || next < 1) throw invalid('Próximo número deve ser um inteiro positivo.', 'numbering.nextNumber');
       put('numbering.nextNumber', next);
     }
   }
@@ -206,7 +206,7 @@ function inspectPfx(pfxBase64, password) {
     p12 = forge.pkcs12.pkcs12FromAsn1(forge.asn1.fromDer(der), String(password || ''));
   } catch (error) {
     throw new ApiError({
-      message: 'Nao foi possivel abrir o certificado. Confira o arquivo .pfx e a senha.',
+      message: 'Não foi possível abrir o certificado. Confira o arquivo .pfx e a senha.',
       code: 'FISCAL_CERTIFICATE_UNREADABLE',
       status: 400,
     });
@@ -215,7 +215,7 @@ function inspectPfx(pfxBase64, password) {
   const keyBags = p12.getBags({ bagType: forge.pki.oids.pkcs8ShroudedKeyBag })[forge.pki.oids.pkcs8ShroudedKeyBag] || [];
   const certificate = certBags.map((bag) => bag.cert).find(Boolean);
   if (!certificate || keyBags.length === 0) {
-    throw new ApiError({ message: 'O arquivo nao contem certificado com chave privada.', code: 'FISCAL_CERTIFICATE_NO_KEY', status: 400 });
+    throw new ApiError({ message: 'O arquivo não contém certificado com chave privada.', code: 'FISCAL_CERTIFICATE_NO_KEY', status: 400 });
   }
   const commonName = certificate.subject.getField('CN')?.value || '';
   const taxIdMatch = commonName.match(/:(\d{14})$/);
@@ -233,11 +233,11 @@ async function uploadCertificate(schoolId, { pfxBase64, password } = {}, actorId
   const info = inspectPfx(pfxBase64, password);
 
   if (info.validUntil <= new Date()) {
-    throw new ApiError({ message: 'Este certificado esta vencido.', code: 'FISCAL_CERTIFICATE_EXPIRED', status: 400 });
+    throw new ApiError({ message: 'Este certificado está vencido.', code: 'FISCAL_CERTIFICATE_EXPIRED', status: 400 });
   }
   if (info.taxId && school.cnpj && digitsOnly(info.taxId) !== digitsOnly(school.cnpj)) {
     throw new ApiError({
-      message: 'O CNPJ do certificado nao e o mesmo CNPJ cadastrado da escola.',
+      message: 'O CNPJ do certificado não é o mesmo CNPJ cadastrado da escola.',
       code: 'FISCAL_CERTIFICATE_CNPJ_MISMATCH',
       status: 400,
     });

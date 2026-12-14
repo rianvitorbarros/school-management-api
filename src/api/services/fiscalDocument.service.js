@@ -32,7 +32,7 @@ const fail = (message, code, status = 400, extra = {}) => new ApiError({ message
 
 function assertObjectId(value, field) {
   if (!mongoose.Types.ObjectId.isValid(String(value || ''))) {
-    throw fail(`Identificador invalido em ${field}.`, 'INVALID_ID', 400, { details: [{ field, message: 'id invalido' }] });
+    throw fail(`Identificador inválido em ${field}.`, 'INVALID_ID', 400, { details: [{ field, message: 'id invalido' }] });
   }
 }
 
@@ -66,7 +66,7 @@ function resolveTaker(student, tutors, takerTutorId) {
 
   if (takerTutorId) {
     if (!linkedIds.includes(String(takerTutorId)) || !tutorsById.has(String(takerTutorId))) {
-      throw fail('O responsavel escolhido nao esta vinculado a este aluno.', 'FISCAL_TAKER_NOT_LINKED');
+      throw fail('O responsável escolhido não está vinculado a este aluno.', 'FISCAL_TAKER_NOT_LINKED');
     }
   }
 
@@ -121,8 +121,8 @@ async function loadContext(schoolId, studentId, invoiceIds) {
       .select('invoices number status')
       .lean(),
   ]);
-  if (!school) throw fail('Escola nao encontrada.', 'SCHOOL_NOT_FOUND', 404);
-  if (!student) throw fail('Aluno nao encontrado.', 'STUDENT_NOT_FOUND', 404);
+  if (!school) throw fail('Escola não encontrada.', 'SCHOOL_NOT_FOUND', 404);
+  if (!student) throw fail('Aluno não encontrado.', 'STUDENT_NOT_FOUND', 404);
 
   const tutorIds = (student.tutors || []).map((link) => link.tutorId).filter(Boolean);
   const tutors = tutorIds.length
@@ -140,7 +140,7 @@ function invoiceIssues(invoiceIds, invoices, activeDocs, studentId, billableCate
   invoiceIds.forEach((id) => {
     const invoice = byId.get(id);
     if (!invoice || String(invoice.student) !== String(studentId)) {
-      issues.push({ invoiceId: id, code: 'INVOICE_NOT_FOUND', message: 'Cobranca nao encontrada para este aluno.' });
+      issues.push({ invoiceId: id, code: 'INVOICE_NOT_FOUND', message: 'Cobrança não encontrada para este aluno.' });
       return;
     }
     if (invoice.status !== 'paid') {
@@ -148,7 +148,7 @@ function invoiceIssues(invoiceIds, invoices, activeDocs, studentId, billableCate
     }
     const category = inferInvoiceCategory(invoice);
     if (!billableCategories.includes(category)) {
-      issues.push({ invoiceId: id, code: 'INVOICE_CATEGORY_NOT_BILLABLE', message: `${invoice.description}: este tipo de cobranca (${CATEGORY_LABELS[category]}) nao gera nota fiscal.` });
+      issues.push({ invoiceId: id, code: 'INVOICE_CATEGORY_NOT_BILLABLE', message: `${invoice.description}: este tipo de cobrança (${CATEGORY_LABELS[category]}) não gera nota fiscal.` });
     }
     const existing = activeDocs.find((doc) => doc.invoices.map(String).includes(id));
     if (existing) {
@@ -218,10 +218,10 @@ function readinessIssue(school) {
   const readiness = buildReadiness(school);
   const environment = readiness.environment;
   if (environment === 'production' && !readiness.canIssueProduction) {
-    return { code: 'FISCAL_NOT_READY', message: 'A configuracao fiscal da escola esta incompleta para emitir notas com valor fiscal.' };
+    return { code: 'FISCAL_NOT_READY', message: 'A configuração fiscal da escola está incompleta para emitir notas com valor fiscal.' };
   }
   if (environment !== 'production' && !readiness.canIssueSimulation) {
-    return { code: 'FISCAL_NOT_READY', message: 'Cadastre a razao social e um CNPJ valido da escola em Configuracoes antes de emitir.' };
+    return { code: 'FISCAL_NOT_READY', message: 'Cadastre a razão social e um CNPJ válido da escola em Configurações antes de emitir.' };
   }
   return null;
 }
@@ -322,7 +322,7 @@ async function sendToProvider(document, school, actorId) {
   } catch (error) {
     result = {
       status: 'rejected',
-      rejection: { code: error.code || 'PROVIDER_ERROR', message: error.message || 'O emissor nao respondeu.' },
+      rejection: { code: error.code || 'PROVIDER_ERROR', message: error.message || 'O emissor não respondeu.' },
     };
   }
 
@@ -359,7 +359,7 @@ async function issue(context, payload = {}) {
       ...check.takerIssues.map((item) => item.message),
       ...check.invoiceIssues.map((item) => item.message),
     ].filter(Boolean);
-    throw fail('Ainda nao e possivel emitir. Corrija os itens indicados.', 'FISCAL_CANNOT_ISSUE', 422, {
+    throw fail('Ainda não é possível emitir. Corrija os itens indicados.', 'FISCAL_CANNOT_ISSUE', 422, {
       blockingReasons: reasons,
       meta: { takerIssues: check.takerIssues, invoiceIssues: check.invoiceIssues, schoolIssue: check.schoolIssue },
     });
@@ -475,7 +475,7 @@ async function findOwned(schoolId, id, withXml = false) {
   const query = FiscalDocument.findOne({ _id: id, school_id: schoolId });
   if (withXml) query.select('+xml');
   const document = await query;
-  if (!document) throw fail('Nota fiscal nao encontrada.', 'FISCAL_DOCUMENT_NOT_FOUND', 404);
+  if (!document) throw fail('Nota fiscal não encontrada.', 'FISCAL_DOCUMENT_NOT_FOUND', 404);
   return document;
 }
 
@@ -485,13 +485,13 @@ async function getById(schoolId, id) {
     .populate('createdBy', 'fullName')
     .populate('events.actor', 'fullName')
     .lean();
-  if (!document) throw fail('Nota fiscal nao encontrada.', 'FISCAL_DOCUMENT_NOT_FOUND', 404);
+  if (!document) throw fail('Nota fiscal não encontrada.', 'FISCAL_DOCUMENT_NOT_FOUND', 404);
   return present(document);
 }
 
 async function getXml(schoolId, id) {
   const document = await findOwned(schoolId, id, true);
-  if (!document.xml) throw fail('Esta nota ainda nao tem XML.', 'FISCAL_XML_NOT_AVAILABLE', 404);
+  if (!document.xml) throw fail('Esta nota ainda não tem XML.', 'FISCAL_XML_NOT_AVAILABLE', 404);
   return { xml: document.xml, fileName: `nfse-${document.number || document._id}.xml` };
 }
 
@@ -535,7 +535,7 @@ async function retry(context, id) {
     takerTutorId: document.tutor ? String(document.tutor) : undefined,
   });
   if (!check.canIssue) {
-    throw fail('Ainda ha pendencias para reenviar esta nota.', 'FISCAL_CANNOT_ISSUE', 422, {
+    throw fail('Ainda há pendências para reenviar esta nota.', 'FISCAL_CANNOT_ISSUE', 422, {
       blockingReasons: [check.schoolIssue?.message, ...check.takerIssues.map((i) => i.message), ...check.invoiceIssues.map((i) => i.message)].filter(Boolean),
     });
   }
@@ -564,7 +564,7 @@ async function retry(context, id) {
     await document.save();
   } catch (error) {
     if (error?.code === 11000) {
-      throw fail('Ja existe outra nota ativa para esta mensalidade.', 'INVOICE_ALREADY_HAS_DOCUMENT', 409);
+      throw fail('Já existe outra nota ativa para esta mensalidade.', 'INVOICE_ALREADY_HAS_DOCUMENT', 409);
     }
     throw error;
   }

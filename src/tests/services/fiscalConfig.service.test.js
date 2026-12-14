@@ -64,10 +64,10 @@ test('atualizacao parcial valida os campos', () => {
   assert.equal(set['fiscalConfig.numbering.nextNumber'], 129);
   assert.equal('fiscalConfig.environment' in set, false);
 
-  assert.throws(() => service.buildUpdate({ issuer: { ibgeCityCode: '15055' } }), /7 digitos/);
+  assert.throws(() => service.buildUpdate({ issuer: { ibgeCityCode: '15055' } }), /7 dígitos/);
   assert.throws(() => service.buildUpdate({ taxation: { issRate: 6 } }), /entre 0 e 5/);
-  assert.throws(() => service.buildUpdate({ rules: { billableCategories: ['pizza'] } }), /invalidas/);
-  assert.throws(() => service.buildUpdate({ environment: 'qa' }), /Ambiente invalido/);
+  assert.throws(() => service.buildUpdate({ rules: { billableCategories: ['pizza'] } }), /inválidas/);
+  assert.throws(() => service.buildUpdate({ environment: 'qa' }), /Ambiente inválido/);
 });
 
 test('producao so liga com a configuracao completa', async () => {
