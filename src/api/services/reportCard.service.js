@@ -387,6 +387,28 @@ class ReportCardService {
     );
   }
 
+  // testScoreSource e um caminho aninhado no schema: o Mongoose falha ao
+  // converter `null` nele ("Cast to Object failed") quando o subdocumento ja foi
+  // lido com o valor nulo salvo (ex.: depois de remover uma nota). So
+  // repassamos a origem quando ela realmente aponta para uma importacao.
+  _normalizeTestScoreSource(source) {
+    if (!source || typeof source !== 'object') return undefined;
+    const plain = typeof source.toObject === 'function' ? source.toObject() : { ...source };
+    if (!plain || typeof plain !== 'object') return undefined;
+    const hasData = Object.values(plain).some(
+      (value) => value !== null && value !== undefined && value !== ''
+    );
+    return hasData ? plain : undefined;
+  }
+
+  _plainSubjectEntry(item) {
+    const plain = typeof item?.toObject === 'function' ? item.toObject() : { ...item };
+    const source = this._normalizeTestScoreSource(plain.testScoreSource);
+    if (source) plain.testScoreSource = source;
+    else delete plain.testScoreSource;
+    return plain;
+  }
+
   _mergeSubjects(existingSubjects = [], generatedSubjects = [], minimumAverage = 7) {
     const existingMap = new Map();
     const consumed = new Set();
@@ -429,7 +451,7 @@ class ReportCardService {
         teacherNameSnapshot:
           existing.teacherNameSnapshot || generated.teacherNameSnapshot,
         testScore: existing.testScore !== undefined ? existing.testScore : null,
-        testScoreSource: existing.testScoreSource || null,
+        testScoreSource: this._normalizeTestScoreSource(existing.testScoreSource),
         activityScore: existing.activityScore !== undefined ? existing.activityScore : null,
         participationScore: existing.participationScore !== undefined ? existing.participationScore : null,
         score: mergedScore,
@@ -449,7 +471,7 @@ class ReportCardService {
     // manualmente) continuam no boletim quando ja possuem lancamentos.
     for (const item of existingSubjects) {
       if (consumed.has(item) || !this._subjectEntryHasData(item)) continue;
-      merged.push(typeof item.toObject === 'function' ? item.toObject() : item);
+      merged.push(this._plainSubjectEntry(item));
     }
 
     return merged;
@@ -1183,7 +1205,7 @@ class ReportCardService {
     if (alreadyEmpty) return reportCard;
 
     entry.testScore = null;
-    entry.testScoreSource = null;
+    entry.testScoreSource = undefined;
     entry.activityScore = null;
     entry.participationScore = null;
     entry.score = null;
@@ -1392,7 +1414,7 @@ class ReportCardService {
       }));
     } else {
       reportCard.subjects = (reportCard.subjects || []).map((item) => ({
-        ...(item.toObject ? item.toObject() : item),
+        ...this._plainSubjectEntry(item),
         status: this._calculateSubjectStatus(
           item.score,
           reportCard.minimumAverage
