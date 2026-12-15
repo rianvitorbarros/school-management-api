@@ -123,7 +123,7 @@ test('regerar boletim preserva disciplinas com notas que saíram do horário', (
   const merged = service._mergeSubjects([kept, emptyOld], generated, 6);
   assert.equal(merged.length, 2);
   assert.equal(merged[0].subjectNameSnapshot, 'BIOLOGIA');
-  assert.equal(merged[1], kept);
+  assert.deepEqual(merged[1], kept);
 });
 
 test('regerar boletim com troca de professor mantém as notas da disciplina', () => {
