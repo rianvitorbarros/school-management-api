@@ -75,9 +75,19 @@ function fitSchoolName(ctx, name) {
   return { size: 28, lines: [] };
 }
 
+// With .lean() the logo comes as a BSON Binary, which the canvas cannot read.
+function toBuffer(data) {
+  if (!data) return null;
+  if (Buffer.isBuffer(data)) return data;
+  if (data.buffer instanceof Uint8Array) return Buffer.from(data.buffer);
+  if (data instanceof Uint8Array) return Buffer.from(data);
+  return null;
+}
+
 async function fetchSchoolLogo(school) {
   try {
-    if (school?.logo?.data?.length) return await loadImage(school.logo.data);
+    const stored = toBuffer(school?.logo?.data);
+    if (stored?.length) return await loadImage(stored);
     if (school?.logoUrl && /^https?:\/\//i.test(school.logoUrl)) {
       const response = await axios.get(school.logoUrl, { responseType: 'arraybuffer', timeout: 4000, maxContentLength: 5 * 1024 * 1024 });
       return await loadImage(Buffer.from(response.data));
@@ -252,4 +262,4 @@ async function imageForSchool(schoolId, academicYear = 2027) {
   return buffer;
 }
 
-module.exports = { render, imageForSchool, wrapLines };
+module.exports = { render, imageForSchool, wrapLines, fetchSchoolLogo, toBuffer };
