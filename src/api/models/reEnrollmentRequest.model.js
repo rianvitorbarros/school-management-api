@@ -35,7 +35,7 @@ const reEnrollmentRequestSchema = new Schema({
   pricingAcademicYear: { type: Number, required: true },
   pricingVersionId: { type: Schema.Types.ObjectId, ref: 'AcademicMonthlyFeePlan', required: true },
   status: { type: String, enum: ['PENDING', 'APPROVED', 'REJECTED', 'CANCELLED'], default: 'PENDING', index: true },
-  origin: { type: String, enum: ['GUARDIAN_PORTAL'], default: 'GUARDIAN_PORTAL' },
+  origin: { type: String, enum: ['GUARDIAN_PORTAL', 'PUBLIC_LINK'], default: 'GUARDIAN_PORTAL' },
   reviewedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
   reviewedAt: { type: Date, default: null },
   rejectionReason: { type: String, trim: true, default: '' },
