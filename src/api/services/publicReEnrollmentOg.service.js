@@ -17,6 +17,19 @@ let fontsReady = false;
 let staticImages = null;
 const cache = new Map();
 
+// Illustrated art per year, with the top-left left empty for the school's
+// logo and name. Years without art fall back to the drawn layout below.
+const ART = { 2027: 'rematricula_2027_base.jpg' };
+const ART_SIZE = 1080;
+const artImages = new Map();
+
+function loadArt(year) {
+  const file = ART[year];
+  if (!file) return null;
+  if (!artImages.has(year)) artImages.set(year, loadImage(path.join(ASSETS, file)));
+  return artImages.get(year);
+}
+
 function ensureFonts() {
   if (fontsReady) return;
   GlobalFonts.registerFromPath(path.join(ASSETS, 'fonts', 'baloo-2-latin-800-normal.woff2'), 'RematBaloo');
@@ -144,8 +157,73 @@ function drawCheckBadge(ctx, cx, cy) {
   ctx.stroke();
 }
 
+function initialsOf(name) {
+  return name.split(/\s+/).filter((part) => part.length > 2).slice(0, 2).map((part) => part[0]).join('').toUpperCase() || name[0].toUpperCase();
+}
+
+async function renderArt({ art, schoolName, logo }) {
+  const canvas = createCanvas(ART_SIZE, ART_SIZE);
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(art, 0, 0, ART_SIZE, ART_SIZE);
+  if (schoolName) {
+    const R = 105;
+    const cx = 64 + R;
+    const cy = 64 + R;
+    ctx.fillStyle = 'rgba(255,255,255,0.16)';
+    ctx.beginPath(); ctx.arc(cx, cy, R + 12, 0, Math.PI * 2); ctx.fill();
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,20,0.45)';
+    ctx.shadowBlur = 30;
+    ctx.shadowOffsetY = 10;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+    if (logo) {
+      const scale = Math.min(170 / logo.width, 170 / logo.height);
+      const w = logo.width * scale;
+      const h = logo.height * scale;
+      ctx.save();
+      ctx.beginPath(); ctx.arc(cx, cy, R - 6, 0, Math.PI * 2); ctx.clip();
+      ctx.drawImage(logo, cx - w / 2, cy - h / 2, w, h);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = '#26307A';
+      ctx.font = '92px RematBaloo';
+      ctx.textAlign = 'center';
+      ctx.fillText(initialsOf(schoolName), cx, cy + 32);
+      ctx.textAlign = 'left';
+    }
+    // The name sits under the logo, kept clear of the mascot's wing.
+    let size = 36;
+    let lines = [];
+    for (size of [56, 50, 44, 40, 36]) {
+      ctx.font = `${size}px RematBaloo`;
+      lines = wrapLines(ctx, schoolName, 390);
+      if (lines.length <= 3) break;
+    }
+    if (lines.length > 3) {
+      lines = lines.slice(0, 3);
+      let last = `${lines[2]}…`;
+      while (ctx.measureText(last).width > 390 && last.length > 2) last = `${last.slice(0, -2).trimEnd()}…`;
+      lines[2] = last;
+    }
+    ctx.fillStyle = '#FFFFFF';
+    ctx.shadowColor = 'rgba(0,0,30,0.55)';
+    ctx.shadowBlur = 14;
+    ctx.shadowOffsetY = 4;
+    let y = 64 + 2 * R + 30;
+    for (const line of lines) {
+      y += size;
+      ctx.fillText(line, 64, y);
+    }
+  }
+  return canvas.encode('jpeg', 88);
+}
+
 async function render({ schoolName = null, logo = null, academicYear = 2027 } = {}) {
   ensureFonts();
+  const art = await loadArt(Number(academicYear));
+  if (art) return renderArt({ art, schoolName, logo });
   const { owl, hat } = await loadStatic();
   const canvas = createCanvas(SIZE, SIZE);
   const ctx = canvas.getContext('2d');
@@ -184,8 +262,7 @@ async function render({ schoolName = null, logo = null, academicYear = 2027 } = 
       ctx.fillStyle = '#26307A';
       ctx.font = '64px RematBaloo';
       ctx.textAlign = 'center';
-      const initials = schoolName.split(/\s+/).filter((part) => part.length > 2).slice(0, 2).map((part) => part[0]).join('').toUpperCase() || schoolName[0].toUpperCase();
-      ctx.fillText(initials, cx, cy + 22);
+      ctx.fillText(initialsOf(schoolName), cx, cy + 22);
       ctx.textAlign = 'left';
     }
     const fitted = fitSchoolName(ctx, schoolName);
