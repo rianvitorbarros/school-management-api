@@ -149,8 +149,10 @@ class ReEnrollmentService {
     const overdue = await Invoice.find({ school_id: schoolId, student: studentId, dueDate: { $lt: todayStart() }, status: { $nin: ['paid', 'canceled'] } }).select('_id').lean();
     return { blocked: overdue.length > 0, count: overdue.length };
   }
-  async _buildEligibility({ schoolId, accountId, tutorId, studentId, period }) {
-    await this._assertGuardianLink({ schoolId, accountId, studentId });
+  // `verifiedTutor` is used by the public link: the guardian proved identity
+  // with the CPF of a tutor registered on the student, instead of an app login.
+  async _buildEligibility({ schoolId, accountId, tutorId, studentId, period, verifiedTutor = false }) {
+    if (!verifiedTutor) await this._assertGuardianLink({ schoolId, accountId, studentId });
     const [student, guardian, enrollment, finance] = await Promise.all([
       Student.findOne({ _id: studentId, school_id: schoolId, isActive: true }).select('fullName').lean(),
       Tutor.findOne({ _id: tutorId, school_id: schoolId }).select('fullName').lean(),
