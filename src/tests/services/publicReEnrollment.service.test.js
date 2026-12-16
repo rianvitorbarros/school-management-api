@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-process.env.JWT_SECRET = process.env.JWT_SECRET || 'public-re-enrollment-test-secret';
+process.env.JWT_SECRET = process.env.JWT_SECRET || require('node:crypto').randomBytes(24).toString('hex');
 
 const service = require('../../api/services/publicReEnrollment.service');
 const reEnrollmentService = require('../../api/services/reEnrollment.service');
@@ -98,7 +98,7 @@ test('verify with the right CPF returns a school-scoped token', async () => {
     const result = await service.verify({ schoolId, studentId, tutorId, cpf: '123.456.789-09' });
     assert.equal(result.eligibility, 'ELIGIBLE');
     assert.deepEqual(service.decodeToken(result.token, schoolId).studentId, studentId);
-    assert.throws(() => service.decodeToken(result.token, '507f1f77bcf86cd799439099'), (error) => error.code === 'SESSION_EXPIRED');
+    assert.throws(() => service.decodeToken(result.token, otherTutorId), (error) => error.code === 'SESSION_EXPIRED');
   } finally { restore.reverse().forEach((fn) => fn()); }
 });
 
