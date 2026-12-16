@@ -178,3 +178,15 @@ test('the link preview image is a 1000x1000 JPEG', async () => {
   const image = await loadImage(buffer);
   assert.equal(image.width, 1000); assert.equal(image.height, 1000);
 });
+
+test('the preview uses the school logo stored as a BSON Binary (lean query)', async () => {
+  const { Binary } = require('mongodb');
+  const { createCanvas } = require('@napi-rs/canvas');
+  const og = require('../../api/services/publicReEnrollmentOg.service');
+  const canvas = createCanvas(32, 32);
+  canvas.getContext('2d').fillRect(0, 0, 32, 32);
+  const jpeg = await canvas.encode('jpeg');
+  const logo = await og.fetchSchoolLogo({ logo: { data: new Binary(jpeg), contentType: 'image/jpeg' } });
+  assert.ok(logo);
+  assert.equal(logo.width, 32);
+});
