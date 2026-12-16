@@ -70,7 +70,7 @@ function assertObjectId(value, message, code) {
 class PublicReEnrollmentService {
   async _school(schoolId) {
     assertObjectId(schoolId, 'Escola não encontrada.', 'SCHOOL_NOT_FOUND');
-    const school = await School.findById(schoolId).select('name logoUrl logo.contentType').lean();
+    const school = await School.findById(schoolId).select('name logoUrl logo.contentType contactPhone').lean();
     if (!school) throw httpError('Escola não encontrada.', 404, 'SCHOOL_NOT_FOUND');
     return school;
   }
@@ -89,6 +89,7 @@ class PublicReEnrollmentService {
         id: String(school._id),
         name: school.name,
         logoUrl: school.logoUrl || (school.logo?.contentType ? `/api/schools/${school._id}/logo` : null),
+        contactPhone: school.contactPhone || null,
       },
       period: period ? { academicYearFrom: period.academicYearFrom, academicYearTo: period.academicYearTo, startDate: period.startDate, endDate: period.endDate } : null,
     };
