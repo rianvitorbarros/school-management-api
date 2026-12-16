@@ -170,12 +170,19 @@ test('submit is blocked by overdue invoices', async () => {
   } finally { restore.reverse().forEach((fn) => fn()); }
 });
 
-test('the link preview image is a 1000x1000 JPEG', async () => {
+test('the 2027 link preview uses the 1080x1080 illustrated art', async () => {
   const og = require('../../api/services/publicReEnrollmentOg.service');
-  const buffer = await og.render({ schoolName: 'Escola Sossego da Mamãe' });
+  const buffer = await og.render({ schoolName: 'Escola Sossego da Mamãe', academicYear: 2027 });
   assert.equal(buffer[0], 0xff); assert.equal(buffer[1], 0xd8);
   const { loadImage } = require('@napi-rs/canvas');
   const image = await loadImage(buffer);
+  assert.equal(image.width, 1080); assert.equal(image.height, 1080);
+});
+
+test('a year without art falls back to the drawn 1000x1000 layout', async () => {
+  const og = require('../../api/services/publicReEnrollmentOg.service');
+  const { loadImage } = require('@napi-rs/canvas');
+  const image = await loadImage(await og.render({ schoolName: 'Escola Teste', academicYear: 2028 }));
   assert.equal(image.width, 1000); assert.equal(image.height, 1000);
 });
 
