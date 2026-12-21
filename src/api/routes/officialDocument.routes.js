@@ -9,6 +9,8 @@ const router = express.Router();
 const uploadSignedPdf = buildSignedPdfUpload('file');
 
 router.post('/', verifyToken, uploadSignedPdf, officialDocumentController.uploadSigned);
+// Assina no servidor com o certificado A1 da escola e já registra (versão web).
+router.post('/sign-with-school-certificate', verifyToken, uploadSignedPdf, officialDocumentController.signWithSchoolCertificate);
 
 router.get('/', verifyToken, officialDocumentController.listSchool);
 router.get('/guardian/mine', verifyGuardianToken, officialDocumentController.listGuardian);

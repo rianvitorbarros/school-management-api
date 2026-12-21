@@ -1,4 +1,7 @@
 const officialDocumentService = require('../services/officialDocument.service');
+const { signWithSchoolCertificate } = require('../services/schoolPdfSigner.service');
+const { canIssue } = require('../utils/fiscalPermission.util');
+const { createHttpError } = require('../validators/officialDocument.validator');
 const {
   getStaffContext,
   getStudentContext,
@@ -33,6 +36,50 @@ class OfficialDocumentController {
       return res.status(201).json(result);
     } catch (error) {
       return sendError(res, error, 'Nao foi possivel registrar o documento assinado.');
+    }
+  }
+
+  async signWithSchoolCertificate(req, res) {
+    try {
+      const context = getStaffContext(req);
+      if (!canIssue(req.user)) {
+        throw createHttpError(
+          'Seu perfil não pode assinar documentos com o certificado da escola.',
+          403,
+          { code: 'school_certificate_permission_denied' }
+        );
+      }
+      if (!req.file?.buffer?.length) {
+        throw createHttpError('Envie o PDF do documento para assinar.', 400, { code: 'file_required' });
+      }
+      const body = normalizeDocumentBody(req.body);
+      const signed = await signWithSchoolCertificate(context.schoolId, req.file.buffer, {
+        reason: body.signatureReason,
+      });
+      const result = await officialDocumentService.registerSignedDocument(
+        {
+          ...body,
+          signatureProvider: 'school_a1_certificate',
+          certificateSubject: signed.certificateSubject,
+          certificateSerialNumber: signed.certificateSerialNumber,
+        },
+        {
+          ...req.file,
+          buffer: signed.signedBytes,
+          size: signed.signedBytes.length,
+        },
+        context
+      );
+
+      return res.status(201).json(result);
+    } catch (error) {
+      if (error?.code && String(error.code).startsWith('SCHOOL_CERTIFICATE_')) {
+        return res.status(422).json({ message: error.message, code: error.code });
+      }
+      if (error?.code === 'INVALID_PDF') {
+        return res.status(400).json({ message: error.message, code: error.code });
+      }
+      return sendError(res, error, 'Nao foi possivel assinar o documento com o certificado da escola.');
     }
   }
 

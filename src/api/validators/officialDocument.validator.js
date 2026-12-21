@@ -20,7 +20,9 @@ const OFFICIAL_DOCUMENT_STATUSES = [
   'superseded',
   'cancelled',
 ];
-const OFFICIAL_DOCUMENT_SIGNATURE_PROVIDERS = ['local_windows_certificate'];
+// local_windows_certificate: assinador do desktop Windows.
+// school_a1_certificate: certificado A1 da escola guardado no servidor (versão web).
+const OFFICIAL_DOCUMENT_SIGNATURE_PROVIDERS = ['local_windows_certificate', 'school_a1_certificate'];
 const OFFICIAL_DOCUMENT_STORAGE_PROVIDERS = ['mongodb_buffer'];
 
 const OFFICIAL_DOCUMENT_TYPE_ALIASES = {
