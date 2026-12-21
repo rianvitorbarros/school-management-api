@@ -35,7 +35,7 @@ function presentConfig(school) {
       municipalRegistration: school.municipalRegistration || null,
       address: school.address || null,
       ibgeCityCode: schoolCityCode(school) || null,
-      ibgeCityCodeDerived: !fiscal.issuer?.ibgeCityCode && Boolean(schoolCityCode(school)),
+      ibgeCityCodeDerived: Boolean(schoolCityCode(school)) && schoolCityCode(school) !== fiscal.issuer?.ibgeCityCode,
       addressComplement: fiscal.issuer?.addressComplement || null,
     },
     environment: fiscal.environment || 'homologation',
