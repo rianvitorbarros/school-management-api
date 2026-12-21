@@ -6,7 +6,22 @@ const { schoolCityCode } = require('../gateways/fiscal/national/ibge');
  */
 
 const DEFAULT_DESCRIPTION_TEMPLATE =
+  'Prestação de serviços educacionais referente {referente} {do_aluno} {aluno}, {turma}, ano letivo {ano_letivo}.';
+
+// Modelo antigo (texto neutro e fixo): quem ainda o tem salvo passa a usar o novo.
+const LEGACY_DESCRIPTION_TEMPLATE =
   'Prestação de serviços educacionais referente à {cobranca} de {mes_ano} do(a) aluno(a) {aluno}, {turma}, ano letivo {ano_letivo}.';
+
+// Substantivo de cada categoria com genero e plural, para concordar o artigo.
+const CATEGORY_NOUNS = {
+  tuition: { one: 'mensalidade', many: 'mensalidades', feminine: true },
+  enrollment: { one: 'matrícula', many: 'matrículas', feminine: true },
+  negotiation: { one: 'acordo de negociação', many: 'acordos de negociação', feminine: false },
+  material: { one: 'material didático', many: 'materiais didáticos', feminine: false },
+  uniform: { one: 'uniforme', many: 'uniformes', feminine: false },
+  event: { one: 'passeio ou evento', many: 'passeios ou eventos', feminine: false },
+  other: { one: 'serviço educacional', many: 'serviços educacionais', feminine: false },
+};
 
 const CATEGORY_LABELS = {
   tuition: 'mensalidade',
@@ -93,11 +108,114 @@ function formatBRL(cents) {
   return `R$ ${value.toFixed(2).replace('.', ',').replace(/\B(?=(\d{3})+(?!\d))/g, '.')}`;
 }
 
+/** "a, b e c" */
+function joinPt(items) {
+  const list = items.filter(Boolean);
+  if (list.length <= 1) return list[0] || '';
+  return `${list.slice(0, -1).join(', ')} e ${list[list.length - 1]}`;
+}
+
+/**
+ * Meses por extenso, agrupando o ano e usando intervalo quando sao 3 ou mais
+ * meses seguidos: "novembro de 2026", "outubro e novembro de 2026",
+ * "agosto a novembro de 2026", "dezembro de 2026 e janeiro de 2027".
+ */
+function monthsPhrase(competences = []) {
+  const list = [...new Set(competences.filter((c) => /^\d{4}-\d{2}$/.test(String(c))))].sort();
+  if (!list.length) return '';
+  const index = (c) => Number(c.slice(0, 4)) * 12 + Number(c.slice(5, 7)) - 1;
+  const name = (c) => MONTHS[Number(c.slice(5, 7)) - 1];
+  const year = (c) => c.slice(0, 4);
+  const consecutive = list.every((c, i) => i === 0 || index(c) === index(list[i - 1]) + 1);
+  if (list.length >= 3 && consecutive) {
+    const first = list[0];
+    const last = list[list.length - 1];
+    return year(first) === year(last)
+      ? `${name(first)} a ${name(last)} de ${year(last)}`
+      : `${name(first)} de ${year(first)} a ${name(last)} de ${year(last)}`;
+  }
+  const byYear = [];
+  list.forEach((c) => {
+    const current = byYear[byYear.length - 1];
+    if (current && current.year === year(c)) current.months.push(name(c));
+    else byYear.push({ year: year(c), months: [name(c)] });
+  });
+  return joinPt(byYear.map((group) => `${joinPt(group.months)} de ${group.year}`));
+}
+
+/** "à mensalidade", "às mensalidades", "ao material didático"... */
+function categoryPhrase(category, count) {
+  const noun = CATEGORY_NOUNS[category] || CATEGORY_NOUNS.other;
+  const plural = count > 1;
+  const article = noun.feminine ? (plural ? 'às' : 'à') : (plural ? 'aos' : 'ao');
+  return `${article} ${plural ? noun.many : noun.one}`;
+}
+
+/**
+ * Trecho "referente ..." montado a partir das cobrancas da nota:
+ * "à mensalidade de novembro de 2026",
+ * "às mensalidades de outubro e novembro de 2026",
+ * "à matrícula de janeiro de 2027 e à mensalidade de fevereiro de 2027".
+ * items: [{ category, competence }]
+ */
+function referencePhrase(items = []) {
+  const groups = [];
+  items.forEach((item) => {
+    const category = item.category || 'other';
+    let group = groups.find((g) => g.category === category);
+    if (!group) { group = { category, competences: [], count: 0 }; groups.push(group); }
+    group.count += 1;
+    group.competences.push(item.competence);
+  });
+  return joinPt(groups.map((group) => {
+    const months = monthsPhrase(group.competences);
+    return `${categoryPhrase(group.category, group.count)}${months ? ` de ${months}` : ''}`;
+  }));
+}
+
+/** Concordancia pelo sexo do aluno (cadastro: Masculino / Feminino / Outro). */
+function studentWords(gender) {
+  const g = stripAccents(gender);
+  if (g.startsWith('f')) return { do_aluno: 'da aluna', o_aluno: 'a aluna', aluno_label: 'aluna' };
+  if (g.startsWith('m')) return { do_aluno: 'do aluno', o_aluno: 'o aluno', aluno_label: 'aluno' };
+  return { do_aluno: 'de', o_aluno: '', aluno_label: 'estudante' };
+}
+
+/**
+ * Texto da nota a partir do modelo da escola.
+ * Variaveis: {referente} {do_aluno} {o_aluno} {aluno} {turma} {ano_letivo}
+ * {responsavel} {meses} {cobranca} {mes_ano} {desconto}.
+ * Modelos antigos com "do(a) aluno(a)" e "à {cobranca} de {mes_ano}" sao
+ * ajustados para concordar com o sexo do aluno e o numero de meses.
+ */
 function renderDescription(template, context = {}) {
-  const source = String(template || '').trim() || DEFAULT_DESCRIPTION_TEMPLATE;
+  let source = String(template || '').trim() || DEFAULT_DESCRIPTION_TEMPLATE;
+  if (source === LEGACY_DESCRIPTION_TEMPLATE) source = DEFAULT_DESCRIPTION_TEMPLATE;
+  source = source
+    .replace(/(?<!\p{L})(?:à|a|ao|às|as|aos)\s+\{cobranca\}\s+de\s+\{mes_ano\}/giu, '{referente}')
+    .replace(/\bdo\(a\)\s+aluno\(a\)/gi, '{do_aluno}')
+    .replace(/\bo\(a\)\s+aluno\(a\)/gi, '{o_aluno}');
+
+  const hasItems = Boolean((Array.isArray(context.items) && context.items.length) || context.competence);
+  const items = Array.isArray(context.items) && context.items.length
+    ? context.items
+    : [{ category: context.category || 'tuition', competence: context.competence }];
+  const competences = items.map((item) => item.competence).filter(Boolean);
+  const words = studentWords(context.studentGender);
+  const categories = [...new Set(items.map((item) => item.category || 'other'))];
   const values = {
-    cobranca: context.categoryLabel || 'mensalidade',
-    mes_ano: context.competenceLabel || '',
+    referente: hasItems
+      ? referencePhrase(items)
+      : [`à ${context.categoryLabel || 'mensalidade'}`, context.competenceLabel && `de ${context.competenceLabel}`].filter(Boolean).join(' '),
+    cobranca: context.categoryLabel || joinPt(categories.map((c) => {
+      const count = items.filter((item) => (item.category || 'other') === c).length;
+      const noun = CATEGORY_NOUNS[c] || CATEGORY_NOUNS.other;
+      return count > 1 ? noun.many : noun.one;
+    })),
+    mes_ano: monthsPhrase(competences) || context.competenceLabel || '',
+    meses: monthsPhrase(competences) || context.competenceLabel || '',
+    do_aluno: words.do_aluno,
+    o_aluno: words.o_aluno,
     aluno: context.studentName || '',
     turma: context.className || '',
     responsavel: context.takerName || '',
@@ -108,7 +226,12 @@ function renderDescription(template, context = {}) {
   if (context.showDiscounts && context.discountCents > 0 && !/\{desconto\}/.test(source)) {
     text += ` Desconto concedido: ${formatBRL(context.discountCents)}.`;
   }
-  return text.replace(/\s+,/g, ',').replace(/\s{2,}/g, ' ').trim();
+  return text
+    .replace(/\s+,/g, ',')
+    .replace(/,\s*,/g, ',')
+    .replace(/,\s*\./g, '.')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
 }
 
 function isValidCpf(value) {
@@ -223,6 +346,9 @@ function buildReadiness(school = {}, now = new Date()) {
 
 module.exports = {
   DEFAULT_DESCRIPTION_TEMPLATE,
+  LEGACY_DESCRIPTION_TEMPLATE,
+  monthsPhrase,
+  referencePhrase,
   CATEGORY_LABELS,
   digitsOnly,
   inferInvoiceCategory,

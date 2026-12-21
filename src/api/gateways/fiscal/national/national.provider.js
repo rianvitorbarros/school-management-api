@@ -154,7 +154,7 @@ class NationalFiscalProvider {
       + `<nNFSe></nNFSe>`
       + `<emit>${tag('CNPJ', digits(school.cnpj))}${tag('IM', dps.issuer.municipalRegistration)}${tag('xNome', school.legalName || school.name)}`
       + `<enderNac>${tag('xLgr', address.street)}${tag('nro', address.number)}${tag('xBairro', address.neighborhood)}${tag('cMun', dps.issuer.cityCode)}${tag('UF', address.state)}${tag('CEP', digits(address.zipCode))}</enderNac>`
-      + `${tag('email', school.contactEmail)}</emit>`
+      + `${tag('fone', digits(school.contactPhone))}${tag('email', school.contactEmail)}</emit>`
       + `<valores>${iss ? `${tag('vBC', amount)}${tag('pAliqAplic', rate.toFixed(2))}${tag('vISSQN', iss)}` : ''}${tag('vLiq', amount)}</valores>`
       + `<DPS>${infDps}</DPS></infNFSe></NFSe>`;
   }

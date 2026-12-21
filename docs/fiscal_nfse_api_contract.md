@@ -62,7 +62,7 @@ Configuração sem segredos e o checklist da tela.
   "provider": "simulated",
   "taxation": { "taxRegime": "simples_nacional", "serviceListItem": "8.01", "nationalTaxCode": null, "cnae": "8513-9/00", "issRate": null, "issWithheld": false },
   "rules": { "grouping": "per_invoice", "billableCategories": ["tuition", "enrollment", "negotiation", "other"], "includeLateFees": true, "showDiscounts": true },
-  "descriptionTemplate": "Prestação de serviços educacionais referente à {cobranca} de {mes_ano} do(a) aluno(a) {aluno}, {turma}, ano letivo {ano_letivo}.",
+  "descriptionTemplate": "Prestação de serviços educacionais referente {referente} {do_aluno} {aluno}, {turma}, ano letivo {ano_letivo}.",
   "numbering": { "series": "1", "nextNumber": null },
   "certificate": { "subject": "ESCOLA EXEMPLO LTDA:11222333000181", "taxId": "11222333000181", "validFrom": "...", "validUntil": "...", "uploadedAt": "...", "matchesSchoolCnpj": true },
   "readiness": {
@@ -92,9 +92,25 @@ Atualização parcial: só os campos enviados mudam. Mesmo formato do `GET`
 incompleto responde `409 FISCAL_NOT_READY_FOR_PRODUCTION` com
 `blockingReasons`.
 
-Etiquetas aceitas no texto da nota: `{cobranca}`, `{mes_ano}`, `{aluno}`,
-`{turma}`, `{responsavel}`, `{ano_letivo}`, `{desconto}`. Com
-`showDiscounts`, o desconto é acrescentado ao fim mesmo sem `{desconto}`.
+Etiquetas aceitas no texto da nota:
+
+| Etiqueta | Exemplo |
+|---|---|
+| `{referente}` | "à mensalidade de novembro de 2026", "às mensalidades de agosto a novembro de 2026", "à matrícula de janeiro de 2027 e à mensalidade de janeiro de 2027" |
+| `{do_aluno}` | "do aluno" / "da aluna" (pelo sexo do cadastro; "de" quando "Outro") |
+| `{o_aluno}` | "o aluno" / "a aluna" |
+| `{meses}` (= `{mes_ano}`) | "outubro e novembro de 2026", "dezembro de 2026 e janeiro de 2027" |
+| `{cobranca}` | "mensalidade" / "mensalidades" |
+| `{aluno}`, `{turma}`, `{responsavel}`, `{ano_letivo}`, `{desconto}` | dados do aluno e da cobrança |
+
+Modelos antigos com "do(a) aluno(a)" e "à {cobranca} de {mes_ano}" são
+ajustados sozinhos (concordância e plural); o modelo padrão antigo salvo é
+trocado pelo novo. Com `showDiscounts`, o desconto é acrescentado ao fim
+mesmo sem `{desconto}`.
+
+O PDF (DANFSe e prévia) segue o modelo nacional obrigatório "DANFSe v2.1"
+(NT SE/CGNFS-e 008/2026, Anexo I), com o rodapé "emitida pelo sistema
+AcademyHub em dd/mm/aaaa às hh:mm".
 
 Categorias (`billableCategories`): `tuition` (mensalidade), `enrollment`
 (matrícula), `negotiation` (acordo), `material`, `uniform`, `event`, `other`.

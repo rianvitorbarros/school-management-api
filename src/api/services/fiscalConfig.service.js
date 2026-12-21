@@ -7,6 +7,7 @@ const { ApiError } = require('../utils/apiError');
 const secretBox = require('../utils/secretBox.util');
 const {
   DEFAULT_DESCRIPTION_TEMPLATE,
+  LEGACY_DESCRIPTION_TEMPLATE,
   buildReadiness,
   digitsOnly,
 } = require('../utils/fiscalInvoice.util');
@@ -58,7 +59,9 @@ function presentConfig(school) {
       includeLateFees: fiscal.rules?.includeLateFees !== false,
       showDiscounts: fiscal.rules?.showDiscounts !== false,
     },
-    descriptionTemplate: fiscal.descriptionTemplate || DEFAULT_DESCRIPTION_TEMPLATE,
+    descriptionTemplate: !fiscal.descriptionTemplate || fiscal.descriptionTemplate === LEGACY_DESCRIPTION_TEMPLATE
+      ? DEFAULT_DESCRIPTION_TEMPLATE
+      : fiscal.descriptionTemplate,
     numbering: {
       series: fiscal.numbering?.series || '1',
       nextNumber: fiscal.numbering?.nextNumber || null,

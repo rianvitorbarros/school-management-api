@@ -37,9 +37,9 @@ test('valor da nota: desconto, juros e pagamento pelo gateway', () => {
 
 test('texto da nota troca as etiquetas e cita o desconto', () => {
   const text = util.renderDescription(null, {
-    categoryLabel: 'mensalidade',
-    competenceLabel: 'novembro/2026',
+    items: [{ category: 'tuition', competence: '2026-11' }],
     studentName: 'Ana Clara',
+    studentGender: 'Feminino',
     className: '2º Ano A',
     academicYear: 2026,
     discountCents: 5000,
@@ -47,10 +47,35 @@ test('texto da nota troca as etiquetas e cita o desconto', () => {
   });
   assert.equal(
     text,
-    'Prestação de serviços educacionais referente à mensalidade de novembro/2026 do(a) aluno(a) Ana Clara, 2º Ano A, ano letivo 2026. Desconto concedido: R$ 50,00.'
+    'Prestação de serviços educacionais referente à mensalidade de novembro de 2026 da aluna Ana Clara, 2º Ano A, ano letivo 2026. Desconto concedido: R$ 50,00.'
   );
   assert.equal(util.renderDescription('Mensalidade {mes_ano} {desconhecida}', { competenceLabel: 'maio/2026' }), 'Mensalidade maio/2026 {desconhecida}');
   assert.equal(util.formatBRL(123456789), 'R$ 1.234.567,89');
+});
+
+test('texto da nota concorda com o sexo do aluno e com a quantidade de meses', () => {
+  const ctx = (items, gender) => ({ items, studentName: 'Pedro Lima', studentGender: gender, className: '3º Ano B', academicYear: 2026 });
+  const tuition = (...months) => months.map((competence) => ({ category: 'tuition', competence }));
+  assert.equal(
+    util.renderDescription(null, ctx(tuition('2026-10', '2026-11'), 'Masculino')),
+    'Prestação de serviços educacionais referente às mensalidades de outubro e novembro de 2026 do aluno Pedro Lima, 3º Ano B, ano letivo 2026.'
+  );
+  assert.match(util.renderDescription(null, ctx(tuition('2026-08', '2026-09', '2026-10', '2026-11'), 'Feminino')), /às mensalidades de agosto a novembro de 2026 da aluna Pedro Lima/);
+  assert.match(util.renderDescription(null, ctx(tuition('2026-03', '2026-05', '2026-09'), 'Masculino')), /às mensalidades de março, maio e setembro de 2026 do aluno/);
+  assert.equal(util.monthsPhrase(['2026-12', '2027-01']), 'dezembro de 2026 e janeiro de 2027');
+  assert.equal(util.monthsPhrase(['2026-11', '2026-12', '2027-01']), 'novembro de 2026 a janeiro de 2027');
+  assert.equal(
+    util.referencePhrase([{ category: 'enrollment', competence: '2027-01' }, { category: 'tuition', competence: '2027-01' }, { category: 'material', competence: '2027-01' }]),
+    'à matrícula de janeiro de 2027, à mensalidade de janeiro de 2027 e ao material didático de janeiro de 2027'
+  );
+  // Sem sexo informado ("Outro"), sem forma neutra artificial.
+  assert.match(util.renderDescription(null, ctx(tuition('2026-11'), 'Outro')), /à mensalidade de novembro de 2026 de Pedro Lima,/);
+  // Modelo antigo salvo pela escola passa a concordar sozinho.
+  assert.match(util.renderDescription(util.LEGACY_DESCRIPTION_TEMPLATE, ctx(tuition('2026-10', '2026-11'), 'Feminino')), /às mensalidades de outubro e novembro de 2026 da aluna Pedro Lima/);
+  assert.equal(
+    util.renderDescription('Ensino referente à {cobranca} de {mes_ano} do(a) aluno(a) {aluno}.', ctx(tuition('2026-10', '2026-11'), 'Masculino')),
+    'Ensino referente às mensalidades de outubro e novembro de 2026 do aluno Pedro Lima.'
+  );
 });
 
 test('validacao de CPF e CNPJ', () => {

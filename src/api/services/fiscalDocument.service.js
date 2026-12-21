@@ -148,7 +148,7 @@ async function loadContext(schoolId, studentId, invoiceIds) {
   const [school, student, invoices, enrollments, activeDocs] = await Promise.all([
     School.findById(schoolId).select('name legalName cnpj municipalRegistration address fiscalConfig').lean(),
     Student.findOne({ _id: studentId, school_id: schoolId })
-      .select('fullName cpf email phoneNumber address financialResp financialTutorId tutors')
+      .select('fullName gender cpf email phoneNumber address financialResp financialTutorId tutors')
       .lean(),
     Invoice.find({ _id: { $in: invoiceIds }, school_id: schoolId })
       .select('student tutor description category value paidAmount status dueDate paidAt paymentMethod')
@@ -232,11 +232,10 @@ function buildDrafts({ school, student, invoices, enrollments, taker, invoiceIds
     const competence = competences[competences.length - 1];
     const year = Number(competence.slice(0, 4));
     const enrollment = pickEnrollment(enrollments, year);
-    const categories = [...new Set(group.map(inferInvoiceCategory))];
     const description = renderDescription(template, {
-      categoryLabel: categories.map((item) => CATEGORY_LABELS[item]).join(' e '),
-      competenceLabel: competences.map(competenceLabel).join(', '),
+      items: group.map((invoice) => ({ category: inferInvoiceCategory(invoice), competence: competenceOf(invoice) })),
       studentName: student.fullName,
+      studentGender: student.gender,
       className: enrollment?.class?.name || '',
       takerName: taker?.name || '',
       academicYear: enrollment?.academicYear || year,
@@ -748,7 +747,7 @@ async function previewPdf(schoolId, payload = {}, options = {}) {
   const check = await preview(schoolId, payload, options);
   const draft = check.documents[Number(payload.documentIndex) || 0];
   if (!draft) throw fail('Nenhuma nota para pré-visualizar.', 'FISCAL_NOTHING_TO_PREVIEW', 422);
-  const school = await School.findById(schoolId).select('name legalName cnpj municipalRegistration address contactEmail fiscalConfig').lean();
+  const school = await School.findById(schoolId).select('name legalName cnpj municipalRegistration address contactEmail contactPhone fiscalConfig').lean();
   const provider = new NationalFiscalProvider(school);
   const xmlText = provider.previewXml({
     series: school.fiscalConfig?.numbering?.series || '1',

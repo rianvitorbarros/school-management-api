@@ -52,6 +52,7 @@ function fixture() {
     student: {
       _id: studentId,
       fullName: 'Ana Clara Oliveira',
+      gender: 'Feminino',
       financialResp: 'TUTOR',
       financialTutorId: motherId,
       tutors: [{ tutorId: motherId, relationship: 'Mãe' }, { tutorId: fatherId, relationship: 'Pai' }],
@@ -125,7 +126,7 @@ test('previa: responsavel financeiro, valores e uma nota por mensalidade', async
     assert.equal(result.documents[0].competence, '2026-10');
     assert.equal(result.documents[0].amountCents, 85000);
     assert.equal(result.documents[0].discountCents, 5000);
-    assert.match(result.documents[0].description, /mensalidade de outubro\/2026 do\(a\) aluno\(a\) Ana Clara Oliveira, 2º Ano A/);
+    assert.match(result.documents[0].description, /mensalidade de outubro de 2026 da aluna Ana Clara Oliveira, 2º Ano A/);
     assert.match(result.documents[0].description, /Desconto concedido: R\$ 50,00/);
     assert.equal(result.totalAmountCents, 170000);
     assert.equal(result.issuer.legalName, 'Escola Teste Ltda');
@@ -144,7 +145,7 @@ test('previa agrupada: uma nota com as duas mensalidades', async () => {
     assert.equal(result.documents.length, 1);
     assert.equal(result.documents[0].amountCents, 170000);
     assert.equal(result.documents[0].competence, '2026-11');
-    assert.match(result.documents[0].description, /outubro\/2026, novembro\/2026/);
+    assert.match(result.documents[0].description, /às mensalidades de outubro e novembro de 2026 da aluna/);
   });
 });
 
