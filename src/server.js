@@ -9,6 +9,7 @@ const whatsappSubscriber = require('./api/subscribers/whatsapp.subscriber');
 const { runCoraPaidAtFixIfEnabled } = require('./loaders/migrations'); // ✅
 const { runTechnicalSchoolProductionBootstrap } = require('./loaders/technicalProductionBootstrap');
 const { ensureSchoolUserMembershipIndexes } = require('./loaders/schoolUserMembershipIndexes');
+const { ensureFiscalDocumentIndexes } = require('./loaders/fiscalDocumentIndexes');
 
 const PORT = process.env.PORT || 3000;
 const HOST = '0.0.0.0';
@@ -16,6 +17,7 @@ const HOST = '0.0.0.0';
 const startServer = async () => {
   await connectDB();
   await ensureSchoolUserMembershipIndexes();
+  await ensureFiscalDocumentIndexes();
 
   initCronJobs();
   whatsappSubscriber();

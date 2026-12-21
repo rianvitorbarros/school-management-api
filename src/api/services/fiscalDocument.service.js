@@ -63,6 +63,112 @@ function normalizeExternalPayments(list) {
   return map;
 }
 
+const MANUAL_PREFIX = 'manual:';
+const MANUAL_CATEGORIES = ['tuition', 'enrollment', 'material', 'uniform', 'event', 'other'];
+const MANUAL_NOUNS = {
+  tuition: 'Mensalidade', enrollment: 'Matrícula', material: 'Material didático', uniform: 'Uniforme', event: 'Passeio ou evento', other: 'Serviços educacionais',
+};
+const isManualId = (id) => String(id).startsWith(MANUAL_PREFIX);
+
+/** Mes atual no horario de Brasilia (AAAA-MM). */
+function currentCompetence() {
+  const d = new Date(Date.now() - 3 * 60 * 60 * 1000);
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+/**
+ * Meses pagos antes de a escola usar o sistema (nao ha cobranca cadastrada).
+ * Formato: [{ competence: 'AAAA-MM', category?, amountCents, paidAt, method, note? }].
+ */
+function normalizeManualItems(list) {
+  if (!list) return [];
+  if (!Array.isArray(list)) throw fail('Meses avulsos em formato inválido.', 'VALIDATION_ERROR', 400);
+  const byKey = new Map();
+  list.forEach((item = {}) => {
+    const competence = String(item.competence || '');
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(competence) || competence > currentCompetence() || competence < '2000-01') {
+      throw fail('Informe o mês do pagamento avulso (até o mês atual).', 'VALIDATION_ERROR', 400, { field: 'manualItems.competence' });
+    }
+    const category = MANUAL_CATEGORIES.includes(item.category) ? item.category : 'tuition';
+    const amountCents = Math.round(Number(item.amountCents));
+    if (!Number.isFinite(amountCents) || amountCents <= 0) {
+      throw fail('Informe o valor recebido no mês avulso.', 'VALIDATION_ERROR', 400, { field: 'manualItems.amountCents' });
+    }
+    const paidAt = new Date(item.paidAt);
+    if (!item.paidAt || Number.isNaN(paidAt.getTime()) || paidAt > new Date(Date.now() + 86400000)) {
+      throw fail('Informe a data em que o mês avulso foi pago.', 'VALIDATION_ERROR', 400, { field: 'manualItems.paidAt' });
+    }
+    const method = EXTERNAL_PAYMENT_METHODS.includes(item.method) ? item.method : 'other';
+    const note = item.note ? String(item.note).trim().slice(0, 300) : undefined;
+    const key = `${competence}:${category}`;
+    byKey.set(key, { key, id: `${MANUAL_PREFIX}${key}`, competence, category, amountCents, paidAt, method, note });
+  });
+  return [...byKey.values()];
+}
+
+/** Mes avulso visto como uma cobranca paga (so existe na nota). */
+function manualInvoice(item, studentId) {
+  const [year, month] = item.competence.split('-').map(Number);
+  return {
+    _id: item.id,
+    student: studentId,
+    description: `${MANUAL_NOUNS[item.category]} de ${competenceLabel(item.competence)} (antes do sistema)`,
+    category: item.category,
+    value: item.amountCents,
+    paidAmount: item.amountCents,
+    status: 'paid',
+    dueDate: new Date(Date.UTC(year, month - 1, 10, 15)),
+    paidAt: item.paidAt,
+    manual: true,
+    externalPayment: { paidAt: item.paidAt, method: item.method, note: item.note, amountCents: item.amountCents },
+  };
+}
+
+/** Meses avulsos que ja tem nota ou que ja existem como cobranca no sistema. */
+async function manualIssues(schoolId, studentId, items, canManage) {
+  if (!items.length) return [];
+  const issues = [];
+  if (!canManage) {
+    items.forEach((item) => issues.push({ invoiceId: item.id, code: 'MANUAL_ITEM_FORBIDDEN', message: 'Só a direção ou a coordenação pode incluir mês pago antes do sistema.' }));
+    return issues;
+  }
+  const competences = items.map((item) => item.competence).sort();
+  const [fy, fm] = competences[0].split('-').map(Number);
+  const [ly, lm] = competences[competences.length - 1].split('-').map(Number);
+  const [docs, invoices] = await Promise.all([
+    FiscalDocument.find({ school_id: schoolId, student: studentId, active: true, manualKeys: { $in: items.map((item) => item.key) } })
+      .select('manualKeys number')
+      .lean(),
+    Invoice.find({
+      school_id: schoolId,
+      student: studentId,
+      dueDate: { $gte: new Date(Date.UTC(fy, fm - 2, 20)), $lt: new Date(Date.UTC(ly, lm, 10)) },
+    })
+      .select('description category dueDate paidAt createdAt paymentMethod status')
+      .lean(),
+  ]);
+  items.forEach((item) => {
+    const doc = docs.find((d) => (d.manualKeys || []).includes(item.key));
+    if (doc) {
+      issues.push({
+        invoiceId: item.id,
+        code: 'MANUAL_ITEM_ALREADY_HAS_DOCUMENT',
+        message: `${MANUAL_NOUNS[item.category]} de ${competenceLabel(item.competence)}: já existe nota ${doc.number ? `nº ${doc.number}` : 'em processamento'}.`,
+        fiscalDocumentId: String(doc._id),
+      });
+    }
+    const existing = invoices.find((invoice) => competenceOf(invoice) === item.competence && inferInvoiceCategory(invoice) === item.category);
+    if (existing) {
+      issues.push({
+        invoiceId: item.id,
+        code: 'MANUAL_ITEM_EXISTS_IN_SYSTEM',
+        message: `${MANUAL_NOUNS[item.category]} de ${competenceLabel(item.competence)}: este mês já está no sistema ("${existing.description}"). Selecione a cobrança na lista${existing.status !== 'paid' ? ' e use "Pago por fora"' : ''}.`,
+      });
+    }
+  });
+  return issues;
+}
+
 /** Cobranca vista como paga pelo valor declarado por fora (so para a nota; o financeiro nao muda). */
 function withExternalPayment(invoice, external) {
   if (!external) return invoice;
@@ -77,10 +183,10 @@ function assertObjectId(value, field) {
   }
 }
 
-function normalizeInvoiceIds(invoiceIds) {
+function normalizeInvoiceIds(invoiceIds, { extra = 0 } = {}) {
   const list = Array.isArray(invoiceIds) ? [...new Set(invoiceIds.map(String))] : [];
-  if (list.length === 0) throw fail('Selecione ao menos uma mensalidade paga.', 'FISCAL_NO_INVOICES');
-  if (list.length > MAX_INVOICES_PER_REQUEST) {
+  if (list.length === 0 && extra === 0) throw fail('Selecione ao menos uma mensalidade paga.', 'FISCAL_NO_INVOICES');
+  if (list.length + extra > MAX_INVOICES_PER_REQUEST) {
     throw fail(`Selecione no maximo ${MAX_INVOICES_PER_REQUEST} mensalidades por vez.`, 'FISCAL_TOO_MANY_INVOICES');
   }
   list.forEach((id) => assertObjectId(id, 'invoiceIds'));
@@ -251,6 +357,7 @@ function buildDrafts({ school, student, invoices, enrollments, taker, invoiceIds
         competence: competenceOf(invoice),
         paidAt: invoice.paidAt || null,
         status: invoice.status,
+        manual: Boolean(invoice.manual),
         externalPayment: invoice.externalPayment
           ? { paidAt: invoice.externalPayment.paidAt, method: invoice.externalPayment.method, note: invoice.externalPayment.note || null }
           : null,
@@ -343,21 +450,29 @@ function fiscalChecks(school, taker, drafts) {
 }
 
 /** Tudo o que a janela "Emitir nota fiscal" mostra antes de confirmar. */
-async function preview(schoolId, { studentId, invoiceIds, grouping, takerTutorId, externalPayments } = {}, { canManage = false } = {}) {
-  const ids = normalizeInvoiceIds(invoiceIds);
+async function preview(schoolId, { studentId, invoiceIds, grouping, takerTutorId, externalPayments, manualItems } = {}, { canManage = false } = {}) {
+  const manual = normalizeManualItems(manualItems);
+  const realIds = normalizeInvoiceIds(invoiceIds, { extra: manual.length });
   if (takerTutorId) assertObjectId(takerTutorId, 'takerTutorId');
   const external = normalizeExternalPayments(externalPayments);
-  const context = await loadContext(schoolId, studentId, ids);
-  context.invoices = context.invoices.map((invoice) => (
-    invoice.status !== 'paid' ? withExternalPayment(invoice, external.get(String(invoice._id))) : invoice
-  ));
+  const context = await loadContext(schoolId, studentId, realIds);
+  context.invoices = [
+    ...context.invoices.map((invoice) => (
+      invoice.status !== 'paid' ? withExternalPayment(invoice, external.get(String(invoice._id))) : invoice
+    )),
+    ...manual.map((item) => manualInvoice(item, studentId)),
+  ];
+  const ids = [...realIds, ...manual.map((item) => item.id)];
   const fiscal = context.school.fiscalConfig || {};
   const effectiveGrouping = ['per_invoice', 'per_request'].includes(grouping) ? grouping : (fiscal.rules?.grouping || 'per_invoice');
   const billable = fiscal.rules?.billableCategories?.length ? fiscal.rules.billableCategories : ['tuition', 'enrollment', 'negotiation', 'other'];
 
   const taker = resolveTaker(context.student, context.tutors, takerTutorId);
   const takerIssues = evaluateTaker(taker);
-  const invoiceProblems = invoiceIssues(ids, context.invoices, context.activeDocs, studentId, billable, external, canManage);
+  const invoiceProblems = [
+    ...invoiceIssues(ids, context.invoices, context.activeDocs, studentId, billable, external, canManage),
+    ...await manualIssues(schoolId, studentId, manual, canManage),
+  ];
   const schoolProblem = readinessIssue(context.school);
   const drafts = buildDrafts({ ...context, taker, invoiceIds: ids, grouping: effectiveGrouping });
 
@@ -377,7 +492,10 @@ async function preview(schoolId, { studentId, invoiceIds, grouping, takerTutorId
     takerIssues,
     warnings: [
       ...takerWarnings(taker),
-      ...context.invoices.filter((invoice) => invoice.externalPayment).map((invoice) => (
+      ...context.invoices.filter((invoice) => invoice.manual).map((invoice) => (
+        `${invoice.description}: mês pago antes de a escola usar o sistema (${EXTERNAL_PAYMENT_LABELS[invoice.externalPayment.method]}). Fica registrado só na nota.`
+      )),
+      ...context.invoices.filter((invoice) => invoice.externalPayment && !invoice.manual).map((invoice) => (
         `${invoice.description}: pagamento recebido por fora (${EXTERNAL_PAYMENT_LABELS[invoice.externalPayment.method]}) em ${invoice.externalPayment.paidAt.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' })}. O financeiro do aluno não muda.`
       )),
     ],
@@ -520,7 +638,18 @@ async function issue(context, payload = {}) {
         school_id: schoolId,
         student: payload.studentId,
         tutor: check.taker.tutorId || undefined,
-        invoices: draft.invoiceIds,
+        invoices: draft.invoiceIds.filter((id) => !isManualId(id)),
+        manualItems: draft.invoices.filter((item) => item.manual).map((item) => ({
+          competence: item.competence,
+          category: item.category,
+          description: item.description,
+          amountCents: item.amountCents,
+          paidAt: item.externalPayment.paidAt,
+          method: item.externalPayment.method,
+          note: item.externalPayment.note || undefined,
+          declaredBy: actorId,
+        })),
+        manualKeys: draft.invoices.filter((item) => item.manual).map((item) => `${item.competence}:${item.category}`),
         status: 'processing',
         active: true,
         environment: check.environment,
@@ -544,7 +673,7 @@ async function issue(context, payload = {}) {
         },
         request,
         delivery,
-        externalPayments: draft.invoices.filter((item) => item.externalPayment).map((item) => ({
+        externalPayments: draft.invoices.filter((item) => item.externalPayment && !item.manual).map((item) => ({
           invoice: item.id,
           paidAt: item.externalPayment.paidAt,
           method: item.externalPayment.method,
@@ -554,7 +683,12 @@ async function issue(context, payload = {}) {
         })),
         events: [
           { type: 'requested', actor: actorId, message: request.note || undefined },
-          ...draft.invoices.filter((item) => item.externalPayment).map((item) => ({
+          ...draft.invoices.filter((item) => item.manual).map((item) => ({
+            type: 'manual_item_declared',
+            actor: actorId,
+            message: `${item.description}: pago antes do sistema (${EXTERNAL_PAYMENT_LABELS[item.externalPayment.method]})${item.externalPayment.note ? ` - ${item.externalPayment.note}` : ''}`,
+          })),
+          ...draft.invoices.filter((item) => item.externalPayment && !item.manual).map((item) => ({
             type: 'external_payment_declared',
             actor: actorId,
             message: `${item.description}: recebido por fora (${EXTERNAL_PAYMENT_LABELS[item.externalPayment.method]})${item.externalPayment.note ? ` - ${item.externalPayment.note}` : ''}`,
@@ -565,7 +699,7 @@ async function issue(context, payload = {}) {
       });
     } catch (error) {
       if (error?.code === 11000) {
-        results.push({ invoiceIds: draft.invoiceIds, error: { code: 'INVOICE_ALREADY_HAS_DOCUMENT', message: 'Outra pessoa acabou de emitir nota para esta mensalidade.' } });
+        results.push({ invoiceIds: draft.invoiceIds, error: { code: 'INVOICE_ALREADY_HAS_DOCUMENT', message: 'Outra pessoa acabou de emitir nota para este mês.' } });
         continue;
       }
       throw error;
@@ -694,12 +828,21 @@ async function retry(context, id) {
   if (document.status !== 'rejected') {
     throw fail('Somente notas recusadas podem ser reenviadas.', 'FISCAL_RETRY_INVALID_STATUS', 409);
   }
+  const manualItems = (document.manualItems || []).map((item) => ({
+    competence: item.competence, category: item.category, amountCents: item.amountCents, paidAt: item.paidAt, method: item.method, note: item.note,
+  }));
+  const externalPayments = (document.externalPayments || []).map((item) => ({
+    invoiceId: String(item.invoice), paidAt: item.paidAt, method: item.method, amountCents: item.amountCents, note: item.note,
+  }));
+  // O que a direcao ja declarou na emissao original continua valendo no reenvio.
   const check = await preview(context.schoolId, {
     studentId: String(document.student),
     invoiceIds: document.invoices.map(String),
-    grouping: document.invoices.length > 1 ? 'per_request' : 'per_invoice',
+    grouping: document.invoices.length + manualItems.length > 1 ? 'per_request' : 'per_invoice',
     takerTutorId: document.tutor ? String(document.tutor) : undefined,
-  });
+    externalPayments,
+    manualItems,
+  }, { canManage: true });
   if (!check.canIssue) {
     throw fail('Ainda há pendências para reenviar esta nota.', 'FISCAL_CANNOT_ISSUE', 422, {
       blockingReasons: [check.schoolIssue?.message, ...check.takerIssues.map((i) => i.message), ...check.invoiceIssues.map((i) => i.message)].filter(Boolean),
