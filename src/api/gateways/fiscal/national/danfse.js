@@ -275,10 +275,10 @@ async function render(xml, { canceled = false, preview = false, generatedAt = ne
   }
   const titleX = 5.41 * CM;
   const titleW = 10.19 * CM;
-  centered('DANFSe v2.1', titleX, titleW, y + (preview || data.environment === 2 ? 3 : 6), { size: 9, font: bold });
-  centered('Documento Auxiliar da NFS-e', titleX, titleW, y + (preview || data.environment === 2 ? 13 : 17), { size: 9, font: bold });
-  if (preview) centered('PRÉVIA PARA CONFERÊNCIA - SEM VALOR FISCAL', titleX, titleW, y + 23, { size: 9, font: bold, color: BRAND });
-  else if (data.environment === 2) centered('NFS-e SEM VALIDADE JURÍDICA', titleX, titleW, y + 23, { size: 9, font: bold, color: RED });
+  centered('DANFSe v2.1', titleX, titleW, y + (preview || data.environment === 2 ? 2 : 6), { size: 9, font: bold });
+  centered('Documento Auxiliar da NFS-e', titleX, titleW, y + (preview || data.environment === 2 ? 11.5 : 17), { size: 9, font: bold });
+  if (preview) centered('PRÉVIA PARA CONFERÊNCIA - SEM VALOR FISCAL', titleX, titleW, y + 21, { size: 9, font: bold, color: BRAND });
+  else if (data.environment === 2) centered('NFS-e SEM VALIDADE JURÍDICA', titleX, titleW, y + 21, { size: 9, font: bold, color: RED });
   const rightX = 15.62 * CM;
   const rightW = 5.09 * CM - 4;
   const municipality = wrap(regular, 8, `Município: ${(data.issuer.city || '-').replace(' / ', ' - ')}`, rightW).slice(0, 2);
