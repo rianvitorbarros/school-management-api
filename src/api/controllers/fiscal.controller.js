@@ -23,6 +23,7 @@ module.exports = {
   updateConfig: handle((req, ctx) => fiscalConfigService.updateConfig(ctx.schoolId, req.body, ctx.actorId), { manage: true }),
   uploadCertificate: handle((req, ctx) => fiscalConfigService.uploadCertificate(ctx.schoolId, req.body, ctx.actorId), { manage: true }),
   checkConnection: handle((req, ctx) => fiscalConfigService.checkConnection(ctx.schoolId), { manage: true }),
+  issuedHistory: handle((req, ctx) => fiscalConfigService.issuedHistory(ctx.schoolId, { environment: req.query.environment }), { manage: true }),
   removeCertificate: handle((req, ctx) => fiscalConfigService.removeCertificate(ctx.schoolId), { manage: true }),
 
   preview: handle((req, ctx) => fiscalDocumentService.preview(ctx.schoolId, req.body)),

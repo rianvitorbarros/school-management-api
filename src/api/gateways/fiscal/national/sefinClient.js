@@ -168,6 +168,27 @@ class SefinClient {
   }
 
   /**
+   * ADN: lote (ate 50) de documentos do CNPJ — NFS-e emitidas/recebidas e
+   * eventos — a partir do NSU informado. Somente leitura. [] = nada novo.
+   */
+  async distribution(cnpj, fromNsu) {
+    const r = await this.send('GET', `${this.urls.adn}/contribuintes/DFe/${fromNsu}?cnpjConsulta=${cnpj}&lote=true`);
+    if (r.status === 404 || r.status === 204) return [];
+    const json = parseJson(r.body);
+    if (json?.StatusProcessamento === 'NENHUM_DOCUMENTO_LOCALIZADO') return [];
+    if (r.status !== 200 || !json) {
+      const detail = errorsOf(json).map((e) => [e.code, e.message].filter(Boolean).join(' ')).join('; ');
+      throw new SefinError(`Não foi possível consultar as notas na Receita (HTTP ${r.status})${detail ? `: ${detail}` : ''}.`, r.status, r.body);
+    }
+    return (json.LoteDFe || []).map((doc) => ({
+      nsu: Number(doc.NSU),
+      accessKey: doc.ChaveAcesso,
+      type: String(doc.TipoDocumento || '').toUpperCase(),
+      xml: doc.ArquivoXml ? decodeXml(doc.ArquivoXml) : '',
+    }));
+  }
+
+  /**
    * Convenio do municipio com o Sistema Nacional neste ambiente.
    * true / false / null (nao foi possivel apurar).
    */
