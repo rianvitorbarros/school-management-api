@@ -249,3 +249,39 @@ test('o PDF (DANFSe) sai da nota autorizada, com tarja de teste na homologacao',
   assert.equal(data.environment, 2);
   assert.equal(data.issuer.city, 'Parauapebas / PA');
 });
+
+test('historico: le as notas ja emitidas no ADN de producao e sugere o proximo numero', async () => {
+  const note = (n, { cnpj = CNPJ, serie = '70000' } = {}) => nfseXml(`K${n}`)
+    .replace('<nNFSe>27</nNFSe>', `<nNFSe>${n}</nNFSe>`)
+    .replace(`<emit><CNPJ>${CNPJ}</CNPJ>`, `<emit><CNPJ>${cnpj}</CNPJ>`)
+    .replace('<serie>1</serie>', `<serie>${serie}</serie>`)
+    .replace('<nDPS>10</nDPS>', `<nDPS>${n - 42}</nDPS>`);
+  const docs = [];
+  for (let n = 1; n <= 122; n += 1) docs.push({ NSU: n, ChaveAcesso: `K${n}`, TipoDocumento: 'NFSE', ArquivoXml: gz(note(n)) });
+  // nota recebida (a escola como tomadora) nao conta
+  docs.push({ NSU: 123, ChaveAcesso: 'R1', TipoDocumento: 'NFSE', ArquivoXml: gz(note(900, { cnpj: '99888777000166' })) });
+  docs.push({ NSU: 124, ChaveAcesso: 'K122', TipoDocumento: 'EVENTO', ArquivoXml: gz('<evento><infEvento><e101101><cMotivo>1</cMotivo></e101101></infEvento></evento>') });
+
+  const urls = [];
+  const request = async (method, url) => {
+    urls.push(url);
+    assert.equal(method, 'GET');
+    const from = Number(/\/contribuintes\/DFe\/(\d+)\?cnpjConsulta=(\d+)&lote=true$/.exec(url)[1]);
+    const batch = docs.filter((doc) => doc.NSU > from).slice(0, 50);
+    if (!batch.length) return { status: 200, body: JSON.stringify({ StatusProcessamento: 'NENHUM_DOCUMENTO_LOCALIZADO' }) };
+    return { status: 200, body: JSON.stringify({ StatusProcessamento: 'DOCUMENTOS_LOCALIZADOS', LoteDFe: batch }) };
+  };
+
+  const result = await provider(request).issuedHistory();
+  assert.ok(urls.every((url) => url.startsWith('https://adn.nfse.gov.br/contribuintes/DFe/')), 'consulta a producao');
+  assert.ok(urls[0].includes(`cnpjConsulta=${CNPJ}`));
+  assert.equal(result.complete, true);
+  assert.equal(result.total, 122);
+  assert.equal(result.last.number, 122);
+  assert.equal(result.last.series, '70000');
+  assert.equal(result.last.canceled, true);
+  assert.equal(result.canceledCount, 1);
+  assert.deepEqual(result.series, [{ series: '70000', count: 122, lastDpsNumber: 80 }]);
+  assert.equal(result.ourSeriesUsed, false);
+  assert.equal(result.suggestedNextNumber, 123);
+});

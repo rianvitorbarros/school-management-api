@@ -233,6 +233,22 @@ function inspectPfx(pfxBase64, password) {
 }
 
 /**
+ * Notas ja emitidas pela escola no Emissor Nacional (producao), para alinhar
+ * serie e proximo numero antes da primeira emissao. Somente leitura.
+ */
+async function issuedHistory(schoolId, { environment } = {}) {
+  const school = await loadSchool(schoolId);
+  const env = environment === 'homologation' ? 'homologation' : 'production';
+  const provider = new NationalFiscalProvider(school);
+  try {
+    return { ok: true, ...(await provider.issuedHistory({ environment: env })) };
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    return { ok: false, environment: env, error: { code: error.code || 'FISCAL_HISTORY_FAILED', message: error.message } };
+  }
+}
+
+/**
  * Teste de conexao com o Emissor Nacional (somente leitura): abre o
  * certificado guardado, conecta por mTLS e pergunta se o municipio aceita
  * emissao no ambiente escolhido.
@@ -297,4 +313,5 @@ module.exports = {
   presentConfig,
   buildUpdate,
   inspectPfx,
+  issuedHistory,
 };

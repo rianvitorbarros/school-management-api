@@ -15,6 +15,7 @@ router.put('/config/certificate', controller.uploadCertificate);
 router.delete('/config/certificate', controller.removeCertificate);
 // Teste de conexao com o Emissor Nacional (somente leitura).
 router.post('/config/check-connection', controller.checkConnection);
+router.get('/config/issued-history', controller.issuedHistory);
 
 // Notas fiscais (ficha do aluno > Financeiro / Notas Fiscais)
 router.post('/documents/preview', controller.preview);

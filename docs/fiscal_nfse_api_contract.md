@@ -128,6 +128,25 @@ pergunta se o município aceita emissão no ambiente configurado.
 recusada com E0037) ou `null` (não foi possível apurar). Com falha de conexão
 ou de certificado: `{ "ok": false, "error": { "code", "message" } }`.
 
+### `GET /api/fiscal/config/issued-history?environment=production` (Admin/Coordenador)
+
+Somente leitura: com o certificado guardado, lê no ADN (`/contribuintes/DFe/{NSU}`)
+as NFS-e que a escola já emitiu, por padrão em **produção** (onde estão as notas
+reais, inclusive as do portal gov.br). Serve para alinhar série e próximo número
+antes da primeira emissão pelo AcademyHub.
+
+```json
+{ "ok": true, "environment": "production", "complete": true, "total": 122, "canceledCount": 1,
+  "last": { "number": 122, "series": "70000", "dpsNumber": 80, "issuedAt": "...", "accessKey": "...", "value": 850, "canceled": false },
+  "series": [{ "series": "70000", "count": 122, "lastDpsNumber": 80 }],
+  "ourSeries": "1", "ourSeriesUsed": false, "suggestedNextNumber": 123 }
+```
+
+`number` é o número da NFS-e (dado pela Receita); `series`/`dpsNumber` são a
+série e o número da DPS. `suggestedNextNumber` = maior entre (última NFS-e + 1)
+e (último nº de DPS já usado na nossa série + 1). Notas recebidas (escola como
+tomadora) não entram. Falha: `{ "ok": false, "error": { "code", "message" } }`.
+
 Campos novos em `taxation`: `municipalTaxCode` (opcional) e `nbsCode`
 (9 dígitos, opcional).
 

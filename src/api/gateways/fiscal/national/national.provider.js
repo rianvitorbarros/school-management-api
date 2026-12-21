@@ -75,8 +75,8 @@ class NationalFiscalProvider {
     return certificate;
   }
 
-  client(certificate) {
-    return new SefinClient(certificate, this.environment, { request: this.options.request });
+  client(certificate, environment = this.environment) {
+    return new SefinClient(certificate, environment, { request: this.options.request });
   }
 
   now() {
@@ -247,6 +247,76 @@ class NationalFiscalProvider {
    * Teste de conexao (somente leitura): abre o certificado, fala com o ADN por
    * mTLS e pergunta se o municipio aceita emissao neste ambiente.
    */
+  /**
+   * Notas ja emitidas pela escola em um ambiente (por padrao, producao),
+   * lidas do ADN com o certificado. Somente leitura: serve para alinhar a
+   * numeracao antes da primeira emissao pelo AcademyHub.
+   */
+  async issuedHistory({ environment = 'production', maxBatches = 40 } = {}) {
+    const certificate = await this.loadCertificate();
+    const client = this.client(certificate, environment);
+    const cnpj = digits(this.school.cnpj);
+    const notes = [];
+    const canceled = new Set();
+    let cursor = 0;
+    let complete = false;
+    try {
+      for (let batch = 0; batch < maxBatches; batch += 1) {
+        const docs = await client.distribution(cnpj, cursor);
+        const fresh = docs.filter((doc) => doc.nsu > cursor || batch === 0);
+        if (!fresh.length) { complete = true; break; }
+        fresh.forEach((doc) => {
+          if (!doc.xml) return;
+          if (/<(?:\w+:)?infNFSe[\s>]/.test(doc.xml)) {
+            const emit = (/<(?:\w+:)?emit>([\s\S]*?)<\/(?:\w+:)?emit>/.exec(doc.xml) || [])[1] || '';
+            if (digits(xml.readTag(emit, 'CNPJ')) !== cnpj) return; // nota recebida (escola como tomadora)
+            notes.push({
+              number: Number(xml.readTag(doc.xml, 'nNFSe')) || null,
+              accessKey: doc.accessKey || null,
+              series: xml.readTag(doc.xml, 'serie') || null,
+              dpsNumber: Number(xml.readTag(doc.xml, 'nDPS')) || null,
+              issuedAt: xml.readTag(doc.xml, 'dhProc') || xml.readTag(doc.xml, 'dhEmi') || null,
+              value: Number(xml.readTag(doc.xml, 'vServ')) || null,
+            });
+          } else if (/e101101|<(?:\w+:)?tpEvento>101101/.test(doc.xml) && doc.accessKey) {
+            canceled.add(doc.accessKey);
+          }
+        });
+        const next = Math.max(...fresh.map((doc) => doc.nsu));
+        if (!(next > cursor)) { complete = true; break; }
+        cursor = next;
+      }
+    } finally {
+      client.close();
+    }
+
+    notes.sort((a, b) => (a.number || 0) - (b.number || 0));
+    const last = notes[notes.length - 1] || null;
+    const seriesMap = new Map();
+    notes.forEach((note) => {
+      const key = String(note.series || '');
+      const current = seriesMap.get(key) || { series: key, count: 0, lastDpsNumber: 0 };
+      current.count += 1;
+      current.lastDpsNumber = Math.max(current.lastDpsNumber, note.dpsNumber || 0);
+      seriesMap.set(key, current);
+    });
+    const ourSeries = String(Number(this.school.fiscalConfig?.numbering?.series) || 1);
+    const usedInOurSeries = [...seriesMap.values()].find((item) => String(Number(item.series)) === ourSeries);
+    const suggestedNextNumber = Math.max((last?.number || 0) + 1, (usedInOurSeries?.lastDpsNumber || 0) + 1);
+
+    return {
+      environment,
+      complete,
+      total: notes.length,
+      canceledCount: notes.filter((note) => canceled.has(note.accessKey)).length,
+      last: last && { ...last, canceled: canceled.has(last.accessKey) },
+      series: [...seriesMap.values()],
+      ourSeries,
+      ourSeriesUsed: Boolean(usedInOurSeries),
+      suggestedNextNumber,
+    };
+  }
+
   async checkConnection() {
     const certificate = await this.loadCertificate();
     const client = this.client(certificate);
