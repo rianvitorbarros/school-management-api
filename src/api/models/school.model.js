@@ -127,6 +127,72 @@ const SchoolSchema = new mongoose.Schema(
       isConfigured: { type: Boolean, default: false },
     },
 
+    // Emissao de NFS-e das mensalidades. Nesta etapa a emissao e manual
+    // (a pedido do responsavel); nada e emitido automaticamente.
+    fiscalConfig: {
+      environment: {
+        type: String,
+        enum: ['homologation', 'production'],
+        default: 'homologation',
+      },
+      // simulated: ambiente de testes interno, sem envio a prefeitura.
+      // national: Emissor Nacional (Sefin Nacional). municipal: sistema proprio da prefeitura.
+      provider: {
+        type: String,
+        enum: ['simulated', 'national', 'municipal'],
+        default: 'simulated',
+      },
+      issuer: {
+        ibgeCityCode: { type: String, trim: true },
+        addressComplement: { type: String, trim: true },
+      },
+      taxation: {
+        taxRegime: {
+          type: String,
+          enum: ['simples_nacional', 'mei', 'lucro_presumido', 'lucro_real', null],
+          default: null,
+        },
+        serviceListItem: { type: String, trim: true }, // LC 116, ex.: 8.01
+        nationalTaxCode: { type: String, trim: true },
+        cnae: { type: String, trim: true },
+        issRate: { type: Number, min: 0, max: 5 }, // percentual
+        issWithheld: { type: Boolean, default: false },
+      },
+      rules: {
+        grouping: {
+          type: String,
+          enum: ['per_invoice', 'per_request'],
+          default: 'per_invoice',
+        },
+        billableCategories: {
+          type: [String],
+          default: ['tuition', 'enrollment', 'negotiation', 'other'],
+        },
+        includeLateFees: { type: Boolean, default: true },
+        showDiscounts: { type: Boolean, default: true },
+      },
+      descriptionTemplate: { type: String, trim: true },
+      numbering: {
+        series: { type: String, trim: true, default: '1' },
+        nextNumber: { type: Number, min: 1 },
+        // Contador das notas do ambiente de testes interno (provider simulated).
+        simulatedLast: { type: Number, default: 0 },
+      },
+      certificate: {
+        // PFX e senha cifrados (AES-256-GCM) com FISCAL_SECRET_KEY.
+        encryptedPfx: { type: String, select: false },
+        encryptedPassword: { type: String, select: false },
+        subject: { type: String },
+        taxId: { type: String },
+        validFrom: { type: Date },
+        validUntil: { type: Date },
+        uploadedAt: { type: Date },
+        uploadedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+      },
+      updatedAt: { type: Date },
+      updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    },
+
     whatsapp: {
       status: {
         type: String,
@@ -195,6 +261,11 @@ SchoolSchema.set('toJSON', {
 
     if (ret.whatsapp) {
       delete ret.whatsapp.qrCode;
+    }
+
+    if (ret.fiscalConfig?.certificate) {
+      delete ret.fiscalConfig.certificate.encryptedPfx;
+      delete ret.fiscalConfig.certificate.encryptedPassword;
     }
 
     return ret;

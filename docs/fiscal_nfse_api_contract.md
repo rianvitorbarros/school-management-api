@@ -1,0 +1,242 @@
+# NFS-e das mensalidades: contrato da API (etapa 1: emissão manual)
+
+Nesta etapa a escola emite a nota **quando o responsável pede**, pela ficha do
+aluno. Nada é emitido automaticamente.
+
+A integração com a prefeitura ainda não existe. Até o contador da escola
+confirmar o emissor (Emissor Nacional ou sistema da prefeitura), as notas saem
+pelo **emissor de testes** (`provider: simulated`): numeração `SIM-000001`,
+XML marcado como "Documento de teste sem valor fiscal". O emissor de testes é
+recusado no ambiente de produção.
+
+Todas as rotas exigem o token de um usuário da escola (`verifyToken`).
+
+| Perfil | Consultar e emitir | Configurar e cancelar |
+|---|---|---|
+| Admin, Coordenador | sim | sim |
+| Staff (secretaria) | sim | não |
+| Professor, aluno | não | não |
+
+## Variável de ambiente
+
+- `FISCAL_SECRET_KEY`: texto longo (16+ caracteres) usado para cifrar o
+  certificado digital e a senha (AES-256-GCM). Sem ela, o envio do certificado
+  responde `503 FISCAL_SECRET_KEY_MISSING`; o resto funciona.
+
+## Configuração (Configurações > Nota Fiscal)
+
+### `GET /api/fiscal/config`
+
+Configuração sem segredos e o checklist da tela.
+
+```json
+{
+  "schoolId": "...",
+  "issuer": { "legalName": "...", "cnpj": "...", "municipalRegistration": "...", "address": {}, "ibgeCityCode": "1505536", "addressComplement": "Sala 01" },
+  "environment": "homologation",
+  "provider": "simulated",
+  "taxation": { "taxRegime": "simples_nacional", "serviceListItem": "8.01", "nationalTaxCode": null, "cnae": "8513-9/00", "issRate": null, "issWithheld": false },
+  "rules": { "grouping": "per_invoice", "billableCategories": ["tuition", "enrollment", "negotiation", "other"], "includeLateFees": true, "showDiscounts": true },
+  "descriptionTemplate": "Prestação de serviços educacionais referente à {cobranca} de {mes_ano} do(a) aluno(a) {aluno}, {turma}, ano letivo {ano_letivo}.",
+  "numbering": { "series": "1", "nextNumber": null },
+  "certificate": { "subject": "ESCOLA EXEMPLO LTDA:11222333000181", "taxId": "11222333000181", "validFrom": "...", "validUntil": "...", "uploadedAt": "...", "matchesSchoolCnpj": true },
+  "readiness": {
+    "items": [{ "key": "issuer_identity", "group": "issuer", "label": "Razao social e CNPJ", "done": true }],
+    "doneCount": 6, "totalCount": 10,
+    "canIssueSimulation": true, "canIssueProduction": false
+  }
+}
+```
+
+Itens do checklist (`readiness.items[].key`): `issuer_identity`,
+`municipal_registration`, `issuer_address`, `tax_regime`, `service_item`,
+`national_tax_code`, `iss_rate`, `description`, `certificate`, `emitter`.
+
+- `canIssueSimulation`: razão social e CNPJ válido. Basta para o ambiente de testes.
+- `canIssueProduction`: os 10 itens prontos.
+
+Razão social, CNPJ, inscrição municipal e endereço continuam vindo do cadastro
+da escola (`PUT /api/schools/...`); aqui ficam só os campos fiscais novos.
+
+### `PATCH /api/fiscal/config` (Admin/Coordenador)
+
+Atualização parcial: só os campos enviados mudam. Mesmo formato do `GET`
+(`environment`, `provider`, `issuer.ibgeCityCode`, `issuer.addressComplement`,
+`taxation.*`, `rules.*`, `descriptionTemplate`, `numbering.series`,
+`numbering.nextNumber`). Passar `environment: "production"` com o checklist
+incompleto responde `409 FISCAL_NOT_READY_FOR_PRODUCTION` com
+`blockingReasons`.
+
+Etiquetas aceitas no texto da nota: `{cobranca}`, `{mes_ano}`, `{aluno}`,
+`{turma}`, `{responsavel}`, `{ano_letivo}`, `{desconto}`. Com
+`showDiscounts`, o desconto é acrescentado ao fim mesmo sem `{desconto}`.
+
+Categorias (`billableCategories`): `tuition` (mensalidade), `enrollment`
+(matrícula), `negotiation` (acordo), `material`, `uniform`, `event`, `other`.
+A categoria vem de `Invoice.category` (campo novo, opcional) ou é deduzida da
+descrição da cobrança.
+
+### `PUT /api/fiscal/config/certificate` (Admin/Coordenador)
+
+```json
+{ "pfxBase64": "<conteúdo do .pfx em base64>", "password": "..." }
+```
+
+Abre o certificado, confere validade e se o CNPJ é o da escola, e grava o
+arquivo e a senha cifrados. Erros: `FISCAL_CERTIFICATE_UNREADABLE`,
+`FISCAL_CERTIFICATE_NO_KEY`, `FISCAL_CERTIFICATE_EXPIRED`,
+`FISCAL_CERTIFICATE_CNPJ_MISMATCH`, `FISCAL_SECRET_KEY_MISSING`.
+
+### `DELETE /api/fiscal/config/certificate` (Admin/Coordenador)
+
+## Notas (ficha do aluno > Financeiro e Notas Fiscais)
+
+### `POST /api/fiscal/documents/preview`
+
+O que a janela "Emitir nota fiscal" mostra antes de confirmar. Não grava nada.
+
+```json
+{
+  "studentId": "...",
+  "invoiceIds": ["...", "..."],
+  "grouping": "per_invoice",
+  "takerTutorId": "opcional: outro responsável vinculado ao aluno"
+}
+```
+
+Resposta:
+
+```json
+{
+  "environment": "homologation",
+  "provider": "simulated",
+  "grouping": "per_invoice",
+  "issuer": { "legalName": "COLEGIO A SEMENTINHA LTDA", "cnpj": "45588698000146" },
+  "service": { "serviceListItem": "8.01", "series": "1" },
+  "taker": { "type": "tutor", "tutorId": "...", "name": "Maria Oliveira", "cpf": "52998224725", "email": "...", "phone": "...", "relationship": "Mãe", "address": { "zipCode": "68515000" } },
+  "takerOptions": [{ "tutorId": "...", "name": "...", "relationship": "Pai", "isFinancial": false }],
+  "takerIssues": [{ "code": "TAKER_ZIPCODE_MISSING", "field": "address.zipCode", "message": "..." }],
+  "warnings": [{ "code": "TAKER_EMAIL_MISSING", "message": "..." }],
+  "invoiceIssues": [{ "invoiceId": "...", "code": "INVOICE_NOT_PAID", "message": "..." }],
+  "schoolIssue": null,
+  "documents": [{
+    "invoiceIds": ["..."],
+    "invoices": [{ "id": "...", "description": "...", "category": "tuition", "competence": "2026-11", "amountCents": 85000 }],
+    "competence": "2026-11",
+    "amountCents": 85000, "originalAmountCents": 90000, "discountCents": 5000, "lateFeesCents": 0,
+    "description": "Prestação de serviços educacionais ..."
+  }],
+  "totalAmountCents": 85000,
+  "canIssue": true
+}
+```
+
+- Tomador: o responsável financeiro do aluno (`financialTutorId`); se
+  `financialResp` for `STUDENT`, o próprio aluno.
+- `grouping`: `per_invoice` (uma nota por mensalidade) ou `per_request`
+  (uma nota com todas as selecionadas).
+- Valor: o que foi pago. Pagou menos, a nota sai com o valor pago (desconto);
+  pagou mais, juros e multa entram se `includeLateFees`.
+- Competência: mês do vencimento (horário de Brasília).
+
+Códigos em `invoiceIssues`: `INVOICE_NOT_FOUND`, `INVOICE_NOT_PAID`,
+`INVOICE_CATEGORY_NOT_BILLABLE`, `INVOICE_ALREADY_HAS_DOCUMENT`
+(traz `fiscalDocumentId`), `INVOICE_ZERO_AMOUNT`.
+Códigos em `takerIssues`: `TAKER_MISSING`, `TAKER_NAME_MISSING`,
+`TAKER_CPF_MISSING`, `TAKER_CPF_INVALID`, `TAKER_ADDRESS_INCOMPLETE`,
+`TAKER_CITY_MISSING`, `TAKER_ZIPCODE_MISSING`.
+
+### `POST /api/fiscal/documents`
+
+Emite. Mesmo corpo da prévia, mais:
+
+```json
+{
+  "request": { "requesterType": "mother", "requesterName": "Maria", "channel": "whatsapp", "note": "Para declaração do IR" },
+  "delivery": { "channels": ["email", "whatsapp"] }
+}
+```
+
+- `requesterType`: `mother`, `father`, `guardian`, `student`, `school`, `other`.
+- `channel`: `whatsapp`, `counter` (balcão), `email`, `app`, `phone`, `other`.
+- `delivery.channels`: `email`, `whatsapp`, `download`. **Nesta etapa o envio
+  fica registrado como pendente (`delivery.status: "pending"`); o disparo por
+  e-mail e WhatsApp entra junto com o emissor real, que fornece o PDF oficial.**
+
+Resposta `201`: `{ "documents": [FiscalDocument], "conflicts": [{ "invoiceIds": [], "error": {} }] }`.
+Com pendências: `422 FISCAL_CANNOT_ISSUE` com `blockingReasons` e
+`meta.takerIssues`, `meta.invoiceIssues`, `meta.schoolIssue`.
+
+Uma mensalidade só pode estar em uma nota ativa (processando ou emitida):
+há um índice único no banco. Duas pessoas emitindo ao mesmo tempo recebem a
+segunda em `conflicts`.
+
+### `GET /api/fiscal/documents`
+
+Filtros: `studentId`, `invoiceId`, `status` (vírgulas: `processing,issued,rejected,canceled`),
+`year` (competência), `page`, `limit` (até 200).
+Resposta: `{ "items": [FiscalDocument], "total": 5, "page": 1, "limit": 50 }`.
+
+Sem `studentId`, lista a escola toda (base da futura aba global no módulo Mensalidades).
+
+### `GET /api/fiscal/documents/:id`
+### `GET /api/fiscal/documents/:id/xml`
+
+Baixa o XML (`application/xml`).
+
+### `POST /api/fiscal/documents/:id/cancel` (Admin/Coordenador)
+
+`{ "reason": "pelo menos 15 caracteres" }`. Só notas `issued`. A mensalidade
+fica livre para uma nova nota.
+
+### `POST /api/fiscal/documents/:id/retry`
+
+Reenvia uma nota `rejected` com os dados atuais do responsável (depois de
+corrigir o cadastro).
+
+### FiscalDocument
+
+```json
+{
+  "id": "...",
+  "student": { "_id": "...", "fullName": "..." },
+  "invoices": ["..."],
+  "status": "issued",
+  "active": true,
+  "environment": "homologation",
+  "provider": "simulated",
+  "isSimulation": true,
+  "number": "SIM-000001", "series": "1", "verificationCode": "A1B2C3D4", "issuedAt": "...",
+  "competence": "2026-11",
+  "amountCents": 85000, "originalAmountCents": 90000, "discountCents": 5000, "lateFeesCents": 0,
+  "description": "...",
+  "service": { "serviceListItem": "8.01", "issRate": 2 },
+  "issuer": { "legalName": "...", "cnpj": "..." },
+  "taker": { "type": "tutor", "name": "Maria Oliveira", "cpf": "***.982.247-**", "email": "...", "address": {} },
+  "request": { "requesterType": "mother", "channel": "whatsapp", "note": "..." },
+  "delivery": { "channels": ["email"], "status": "pending" },
+  "rejection": { "code": "E160", "message": "CEP do tomador inválido" },
+  "cancellation": { "reason": "...", "canceledAt": "...", "canceledBy": "..." },
+  "hasXml": true,
+  "events": [
+    { "type": "requested", "at": "...", "actor": { "fullName": "Ana Souza" }, "message": "..." },
+    { "type": "sent_to_provider", "at": "..." },
+    { "type": "issued", "at": "...", "message": "Nota SIM-000001" }
+  ],
+  "createdBy": { "fullName": "Ana Souza" },
+  "createdAt": "..."
+}
+```
+
+`events[].type`: `requested`, `delivery_requested`, `sent_to_provider`,
+`issued`, `rejected`, `retry_requested`, `cancel_requested`, `canceled`.
+É a linha do tempo da aba Notas Fiscais.
+
+## Próximas etapas
+
+1. Emissor real (Emissor Nacional ou prefeitura), assinando com o certificado
+   guardado, e o PDF oficial da nota.
+2. Envio por e-mail e WhatsApp com o PDF.
+3. Aba global "Notas Fiscais" no módulo Mensalidades e exportação do mês.
+4. Emissão automática no pagamento (pede um ponto único de "cobrança paga";
+   hoje há cinco caminhos que marcam a cobrança como paga).
