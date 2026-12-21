@@ -62,7 +62,7 @@ Configuração sem segredos e o checklist da tela.
   "provider": "simulated",
   "taxation": { "taxRegime": "simples_nacional", "serviceListItem": "8.01", "nationalTaxCode": null, "cnae": "8513-9/00", "issRate": null, "issWithheld": false },
   "rules": { "grouping": "per_invoice", "billableCategories": ["tuition", "enrollment", "negotiation", "other"], "includeLateFees": true, "showDiscounts": true },
-  "descriptionTemplate": "Prestação de serviços educacionais referente à {cobranca} de {mes_ano} do(a) aluno(a) {aluno}, {turma}, ano letivo {ano_letivo}.",
+  "descriptionTemplate": "Prestação de serviços educacionais referente {referente} {do_aluno} {aluno}, {turma}, ano letivo {ano_letivo}.",
   "numbering": { "series": "1", "nextNumber": null },
   "certificate": { "subject": "ESCOLA EXEMPLO LTDA:11222333000181", "taxId": "11222333000181", "validFrom": "...", "validUntil": "...", "uploadedAt": "...", "matchesSchoolCnpj": true },
   "readiness": {
@@ -92,9 +92,25 @@ Atualização parcial: só os campos enviados mudam. Mesmo formato do `GET`
 incompleto responde `409 FISCAL_NOT_READY_FOR_PRODUCTION` com
 `blockingReasons`.
 
-Etiquetas aceitas no texto da nota: `{cobranca}`, `{mes_ano}`, `{aluno}`,
-`{turma}`, `{responsavel}`, `{ano_letivo}`, `{desconto}`. Com
-`showDiscounts`, o desconto é acrescentado ao fim mesmo sem `{desconto}`.
+Etiquetas aceitas no texto da nota:
+
+| Etiqueta | Exemplo |
+|---|---|
+| `{referente}` | "à mensalidade de novembro de 2026", "às mensalidades de agosto a novembro de 2026", "à matrícula de janeiro de 2027 e à mensalidade de janeiro de 2027" |
+| `{do_aluno}` | "do aluno" / "da aluna" (pelo sexo do cadastro; "de" quando "Outro") |
+| `{o_aluno}` | "o aluno" / "a aluna" |
+| `{meses}` (= `{mes_ano}`) | "outubro e novembro de 2026", "dezembro de 2026 e janeiro de 2027" |
+| `{cobranca}` | "mensalidade" / "mensalidades" |
+| `{aluno}`, `{turma}`, `{responsavel}`, `{ano_letivo}`, `{desconto}` | dados do aluno e da cobrança |
+
+Modelos antigos com "do(a) aluno(a)" e "à {cobranca} de {mes_ano}" são
+ajustados sozinhos (concordância e plural); o modelo padrão antigo salvo é
+trocado pelo novo. Com `showDiscounts`, o desconto é acrescentado ao fim
+mesmo sem `{desconto}`.
+
+O PDF (DANFSe e prévia) segue o modelo nacional obrigatório "DANFSe v2.1"
+(NT SE/CGNFS-e 008/2026, Anexo I), com o rodapé "emitida pelo sistema
+AcademyHub em dd/mm/aaaa às hh:mm".
 
 Categorias (`billableCategories`): `tuition` (mensalidade), `enrollment`
 (matrícula), `negotiation` (acordo), `material`, `uniform`, `event`, `other`.
@@ -307,3 +323,35 @@ corrigir o cadastro).
 3. Aba global "Notas Fiscais" no módulo Mensalidades e exportação do mês.
 4. Emissão automática no pagamento (pede um ponto único de "cobrança paga";
    hoje há cinco caminhos que marcam a cobrança como paga).
+
+## Prévia e pagamento recebido por fora
+
+### `POST /api/fiscal/documents/preview-pdf`
+
+Mesmo corpo de `/documents/preview` (+ `documentIndex`, padrão 0). Devolve a
+**prévia em PDF** da nota, montada com os mesmos dados da DPS que iria para a
+Receita (prestador, tomador, serviço, tributação e valores), sem número, sem
+chave e com a marca "PRÉVIA". Nada é enviado nem numerado.
+
+### `fiscalChecks` em `/documents/preview`
+
+Lista `{ level: ok|warning|error, label, detail }` com a conferência fiscal:
+regime, ISS (Simples: recolhido no DAS; fora dele: alíquota entre 2% e 5%),
+ISS retido, código de tributação nacional x item da LC 116, NBS, município
+(IBGE), inscrição municipal, CPF e endereço do tomador, competência e valor.
+
+### `externalPayments` (preview e emissão)
+
+Para cobranças que não constam pagas (pendentes, vencidas ou canceladas porque
+o responsável pagou por fora):
+
+```json
+{ "externalPayments": [{ "invoiceId": "...", "paidAt": "2026-12-05", "method": "pix|cash|transfer|card|other", "amountCents": 40000, "note": "Pix direto" }] }
+```
+
+Só a direção/coordenação pode declarar (`EXTERNAL_PAYMENT_FORBIDDEN` para a
+secretaria). `amountCents` é opcional (padrão: valor da cobrança). O
+financeiro do aluno **não muda**; a declaração fica gravada na nota
+(`externalPayments`) e no histórico (`external_payment_declared`). Sem a
+declaração, a cobrança não paga continua bloqueada (`INVOICE_NOT_PAID`).
+

@@ -29,6 +29,7 @@ const eventSchema = new Schema(
         'cancel_requested',
         'canceled',
         'delivery_requested',
+        'external_payment_declared',
       ],
       required: true,
     },
@@ -80,6 +81,20 @@ const fiscalDocumentSchema = new Schema(
     discountCents: { type: Number, default: 0 },
     lateFeesCents: { type: Number, default: 0 },
     description: { type: String, required: true },
+    // Cobrancas pagas fora do sistema (Pix direto, boleto cancelado...), declaradas pela gestao.
+    externalPayments: [
+      new Schema(
+        {
+          invoice: { type: Schema.Types.ObjectId, ref: 'Invoice' },
+          paidAt: Date,
+          method: { type: String, enum: ['pix', 'cash', 'transfer', 'card', 'other'] },
+          amountCents: Number,
+          note: String,
+          declaredBy: { type: Schema.Types.ObjectId, ref: 'User' },
+        },
+        { _id: false }
+      ),
+    ],
 
     service: {
       serviceListItem: String,

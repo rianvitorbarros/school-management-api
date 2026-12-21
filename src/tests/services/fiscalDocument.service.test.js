@@ -52,6 +52,7 @@ function fixture() {
     student: {
       _id: studentId,
       fullName: 'Ana Clara Oliveira',
+      gender: 'Feminino',
       financialResp: 'TUTOR',
       financialTutorId: motherId,
       tutors: [{ tutorId: motherId, relationship: 'Mãe' }, { tutorId: fatherId, relationship: 'Pai' }],
@@ -125,7 +126,7 @@ test('previa: responsavel financeiro, valores e uma nota por mensalidade', async
     assert.equal(result.documents[0].competence, '2026-10');
     assert.equal(result.documents[0].amountCents, 85000);
     assert.equal(result.documents[0].discountCents, 5000);
-    assert.match(result.documents[0].description, /mensalidade de outubro\/2026 do\(a\) aluno\(a\) Ana Clara Oliveira, 2º Ano A/);
+    assert.match(result.documents[0].description, /mensalidade de outubro de 2026 da aluna Ana Clara Oliveira, 2º Ano A/);
     assert.match(result.documents[0].description, /Desconto concedido: R\$ 50,00/);
     assert.equal(result.totalAmountCents, 170000);
     assert.equal(result.issuer.legalName, 'Escola Teste Ltda');
@@ -144,7 +145,7 @@ test('previa agrupada: uma nota com as duas mensalidades', async () => {
     assert.equal(result.documents.length, 1);
     assert.equal(result.documents[0].amountCents, 170000);
     assert.equal(result.documents[0].competence, '2026-11');
-    assert.match(result.documents[0].description, /outubro\/2026, novembro\/2026/);
+    assert.match(result.documents[0].description, /às mensalidades de outubro e novembro de 2026 da aluna/);
   });
 });
 
@@ -316,4 +317,93 @@ test('nota recusada pelo emissor fica no historico e pode ser reenviada', async 
   } finally {
     Simulated.prototype.issue = originalIssue;
   }
+});
+
+test('pago por fora: a gestao declara e a nota sai pelo valor recebido', async () => {
+  const data = fixture();
+  const canceled = { _id: id(), student: data.studentId, description: 'Mensalidade Setembro - Ana', value: 85000, status: 'canceled', dueDate: new Date('2026-09-10T12:00:00Z') };
+  data.invoices.canceled = canceled;
+  const externalPayments = [
+    { invoiceId: String(data.invoices.openDec._id), paidAt: '2026-12-05', method: 'pix', note: 'Pix direto na conta da escola' },
+    { invoiceId: String(canceled._id), paidAt: '2026-09-08', method: 'cash', amountCents: 80000 },
+  ];
+  const body = { studentId: String(data.studentId), invoiceIds: [String(data.invoices.openDec._id), String(canceled._id)], externalPayments };
+
+  await withStubs(data, async ({ created }) => {
+    // Secretaria nao pode declarar pagamento por fora.
+    const staff = await service.preview(String(data.schoolId), body, { canManage: false });
+    assert.equal(staff.canIssue, false);
+    assert.deepEqual(staff.invoiceIssues.map((item) => item.code), ['EXTERNAL_PAYMENT_FORBIDDEN', 'EXTERNAL_PAYMENT_FORBIDDEN']);
+
+    const manager = await service.preview(String(data.schoolId), body, { canManage: true });
+    assert.equal(manager.canIssue, true);
+    assert.deepEqual(manager.documents.map((doc) => doc.amountCents), [80000, 85000]);
+    assert.equal(manager.documents[0].invoices[0].externalPayment.method, 'cash');
+    assert.ok(manager.warnings.some((text) => /recebido por fora \(Pix direto\)/.test(text)));
+
+    const result = await service.issue({ schoolId: String(data.schoolId), actorId: String(id()), canManage: true }, body);
+    assert.equal(result.documents.length, 2);
+    assert.equal(created[1].externalPayments[0].method, 'pix');
+    assert.equal(created[1].externalPayments[0].note, 'Pix direto na conta da escola');
+    assert.ok(created[1].events.some((event) => event.type === 'external_payment_declared'));
+  });
+
+  // Sem a declaracao, continua bloqueado com a explicacao.
+  await withStubs(data, async () => {
+    const result = await service.preview(String(data.schoolId), { ...body, externalPayments: undefined }, { canManage: true });
+    assert.equal(result.invoiceIssues[0].code, 'INVOICE_NOT_PAID');
+    assert.match(result.invoiceIssues[0].message, /pagou por fora/);
+  });
+  await assert.rejects(
+    () => service.preview(String(data.schoolId), { ...body, externalPayments: [{ invoiceId: String(canceled._id) }] }, { canManage: true }),
+    /data em que o pagamento/
+  );
+});
+
+test('conferencia fiscal: Simples sem aliquota, codigo incoerente e CPF invalido', () => {
+  const school = {
+    municipalRegistration: '36721',
+    address: { city: 'Parauapebas', state: 'PA' },
+    fiscalConfig: { taxation: { taxRegime: 'simples_nacional', serviceListItem: '8.01', nationalTaxCode: '080201', nbsCode: '122012000', issRate: 0 } },
+  };
+  const checks = service.fiscalChecks(school, { cpf: '111.111.111-11', address: {} }, [{ competence: '2026-11', amountCents: 40000 }]);
+  const byLabel = Object.fromEntries(checks.map((item) => [item.label, item]));
+  assert.equal(byLabel.ISS.level, 'ok');
+  assert.match(byLabel.ISS.detail, /DAS/);
+  assert.equal(byLabel['Código de tributação nacional'].level, 'warning');
+  assert.equal(byLabel['CPF do tomador'].level, 'error');
+  assert.equal(byLabel['Município da escola (IBGE)'].detail, '1505536');
+  assert.equal(byLabel['Endereço do tomador'].level, 'warning');
+
+  const presumido = service.fiscalChecks({ ...school, fiscalConfig: { taxation: { taxRegime: 'lucro_presumido', nationalTaxCode: '080101', issRate: 7 } } }, { cpf: VALID_CPF }, []);
+  assert.equal(presumido.find((item) => item.label === 'ISS').level, 'error');
+});
+
+test('previa em PDF: mesmos dados da nota, sem numero e com a tributacao', async () => {
+  const data = fixture();
+  data.school.fiscalConfig = {
+    ...data.school.fiscalConfig,
+    provider: 'national',
+    taxation: { taxRegime: 'simples_nacional', serviceListItem: '8.01', nationalTaxCode: '080101', nbsCode: '122012000', issRate: 0 },
+    numbering: { series: '1', nextNumber: 125 },
+  };
+  await withStubs(data, async () => {
+    const { pdf, fileName } = await service.previewPdf(String(data.schoolId), {
+      studentId: String(data.studentId),
+      invoiceIds: [String(data.invoices.paidNov._id)],
+    });
+    assert.equal(pdf.subarray(0, 4).toString(), '%PDF');
+    assert.equal(fileName, 'previa-nfse-2026-11.pdf');
+  });
+  // O XML da previa traz o que o PDF mostra.
+  const { NationalFiscalProvider } = require('../../api/gateways/fiscal/national/national.provider');
+  const danfse = require('../../api/gateways/fiscal/national/danfse');
+  const provider = new NationalFiscalProvider({ ...data.school, fiscalConfig: { ...data.school.fiscalConfig, provider: 'national', taxation: { taxRegime: 'simples_nacional', nationalTaxCode: '080101', nbsCode: '122012000' }, numbering: { series: '1', nextNumber: 125 } } });
+  const extracted = danfse.extract(provider.previewXml({ series: '1', competence: '2026-11', taker: { name: 'Maria', cpf: VALID_CPF }, description: 'Mensalidade', amountCents: 85000 }));
+  assert.equal(extracted.number, '');
+  assert.equal(extracted.dpsNumber, '125');
+  assert.equal(extracted.values.service, '850.00');
+  assert.equal(extracted.taxation.simplesOption, '3');
+  assert.equal(extracted.taxation.nbsCode, '122012000');
+  assert.equal(extracted.issuer.municipalRegistration, '123');
 });

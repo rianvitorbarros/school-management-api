@@ -11,6 +11,7 @@ const { ApiError } = require('../utils/apiError');
 const { createFiscalProvider } = require('../gateways/fiscal/fiscalProvider.factory');
 const SimulatedFiscalProvider = require('../gateways/fiscal/simulated.provider');
 const danfse = require('../gateways/fiscal/national/danfse');
+const { NationalFiscalProvider } = require('../gateways/fiscal/national/national.provider');
 const {
   CATEGORY_LABELS,
   DEFAULT_DESCRIPTION_TEMPLATE,
@@ -29,6 +30,44 @@ const REQUESTER_TYPES = ['mother', 'father', 'guardian', 'student', 'school', 'o
 const CHANNELS = ['whatsapp', 'counter', 'email', 'app', 'phone', 'other'];
 const DELIVERY_CHANNELS = ['email', 'whatsapp', 'download'];
 const MAX_INVOICES_PER_REQUEST = 24;
+const EXTERNAL_PAYMENT_METHODS = ['pix', 'cash', 'transfer', 'card', 'other'];
+const EXTERNAL_PAYMENT_LABELS = { pix: 'Pix direto', cash: 'dinheiro', transfer: 'transferência', card: 'cartão', other: 'outro meio' };
+
+/**
+ * Pagamentos recebidos fora do sistema (ex.: Pix direto, boleto cancelado),
+ * declarados pela gestao para emitir nota de cobranca que nao consta paga.
+ * Formato: [{ invoiceId, paidAt, method, amountCents?, note? }].
+ */
+function normalizeExternalPayments(list) {
+  if (!list) return new Map();
+  if (!Array.isArray(list)) throw fail('Pagamentos por fora em formato inválido.', 'VALIDATION_ERROR', 400);
+  const map = new Map();
+  list.forEach((item = {}) => {
+    const invoiceId = String(item.invoiceId || '');
+    assertObjectId(invoiceId, 'externalPayments.invoiceId');
+    const paidAt = new Date(item.paidAt);
+    if (!item.paidAt || Number.isNaN(paidAt.getTime()) || paidAt > new Date(Date.now() + 86400000)) {
+      throw fail('Informe a data em que o pagamento por fora foi recebido.', 'VALIDATION_ERROR', 400, { field: 'externalPayments.paidAt' });
+    }
+    const method = EXTERNAL_PAYMENT_METHODS.includes(item.method) ? item.method : 'other';
+    let amountCents;
+    if (item.amountCents !== undefined && item.amountCents !== null && item.amountCents !== '') {
+      amountCents = Math.round(Number(item.amountCents));
+      if (!Number.isFinite(amountCents) || amountCents <= 0) {
+        throw fail('O valor recebido por fora deve ser maior que zero.', 'VALIDATION_ERROR', 400, { field: 'externalPayments.amountCents' });
+      }
+    }
+    const note = item.note ? String(item.note).trim().slice(0, 300) : undefined;
+    map.set(invoiceId, { invoiceId, paidAt, method, amountCents, note });
+  });
+  return map;
+}
+
+/** Cobranca vista como paga pelo valor declarado por fora (so para a nota; o financeiro nao muda). */
+function withExternalPayment(invoice, external) {
+  if (!external) return invoice;
+  return { ...invoice, paidAmount: external.amountCents ?? invoice.value, paidAt: external.paidAt, externalPayment: external };
+}
 
 const fail = (message, code, status = 400, extra = {}) => new ApiError({ message, code, status, ...extra });
 
@@ -109,7 +148,7 @@ async function loadContext(schoolId, studentId, invoiceIds) {
   const [school, student, invoices, enrollments, activeDocs] = await Promise.all([
     School.findById(schoolId).select('name legalName cnpj municipalRegistration address fiscalConfig').lean(),
     Student.findOne({ _id: studentId, school_id: schoolId })
-      .select('fullName cpf email phoneNumber address financialResp financialTutorId tutors')
+      .select('fullName gender cpf email phoneNumber address financialResp financialTutorId tutors')
       .lean(),
     Invoice.find({ _id: { $in: invoiceIds }, school_id: schoolId })
       .select('student tutor description category value paidAmount status dueDate paidAt paymentMethod')
@@ -136,7 +175,7 @@ async function loadContext(schoolId, studentId, invoiceIds) {
   return { school, student, invoices, enrollments, activeDocs, tutors };
 }
 
-function invoiceIssues(invoiceIds, invoices, activeDocs, studentId, billableCategories) {
+function invoiceIssues(invoiceIds, invoices, activeDocs, studentId, billableCategories, external = new Map(), canManage = false) {
   const byId = new Map(invoices.map((invoice) => [String(invoice._id), invoice]));
   const issues = [];
   invoiceIds.forEach((id) => {
@@ -145,8 +184,16 @@ function invoiceIssues(invoiceIds, invoices, activeDocs, studentId, billableCate
       issues.push({ invoiceId: id, code: 'INVOICE_NOT_FOUND', message: 'Cobrança não encontrada para este aluno.' });
       return;
     }
-    if (invoice.status !== 'paid') {
-      issues.push({ invoiceId: id, code: 'INVOICE_NOT_PAID', message: `${invoice.description}: a nota so pode ser emitida depois do pagamento.` });
+    if (invoice.status !== 'paid' && external.has(id)) {
+      if (!canManage) {
+        issues.push({ invoiceId: id, code: 'EXTERNAL_PAYMENT_FORBIDDEN', message: `${invoice.description}: só a direção ou a coordenação pode emitir nota de pagamento recebido por fora.` });
+      }
+    } else if (invoice.status !== 'paid') {
+      issues.push({
+        invoiceId: id,
+        code: 'INVOICE_NOT_PAID',
+        message: `${invoice.description}: não consta como paga. Se o responsável pagou por fora, marque "pagamento recebido por fora".`,
+      });
     }
     const category = inferInvoiceCategory(invoice);
     if (!billableCategories.includes(category)) {
@@ -161,7 +208,7 @@ function invoiceIssues(invoiceIds, invoices, activeDocs, studentId, billableCate
         fiscalDocumentId: String(existing._id),
       });
     }
-    if (computeAmounts(invoice).amountCents <= 0) {
+    if (computeAmounts(withExternalPayment(invoice, external.get(id))).amountCents <= 0) {
       issues.push({ invoiceId: id, code: 'INVOICE_ZERO_AMOUNT', message: `${invoice.description}: valor zerado.` });
     }
   });
@@ -185,11 +232,10 @@ function buildDrafts({ school, student, invoices, enrollments, taker, invoiceIds
     const competence = competences[competences.length - 1];
     const year = Number(competence.slice(0, 4));
     const enrollment = pickEnrollment(enrollments, year);
-    const categories = [...new Set(group.map(inferInvoiceCategory))];
     const description = renderDescription(template, {
-      categoryLabel: categories.map((item) => CATEGORY_LABELS[item]).join(' e '),
-      competenceLabel: competences.map(competenceLabel).join(', '),
+      items: group.map((invoice) => ({ category: inferInvoiceCategory(invoice), competence: competenceOf(invoice) })),
       studentName: student.fullName,
+      studentGender: student.gender,
       className: enrollment?.class?.name || '',
       takerName: taker?.name || '',
       academicYear: enrollment?.academicYear || year,
@@ -204,6 +250,10 @@ function buildDrafts({ school, student, invoices, enrollments, taker, invoiceIds
         category: inferInvoiceCategory(invoice),
         competence: competenceOf(invoice),
         paidAt: invoice.paidAt || null,
+        status: invoice.status,
+        externalPayment: invoice.externalPayment
+          ? { paidAt: invoice.externalPayment.paidAt, method: invoice.externalPayment.method, note: invoice.externalPayment.note || null }
+          : null,
         ...computeAmounts(invoice, rules),
       })),
       competence,
@@ -231,18 +281,83 @@ function readinessIssue(school) {
   return null;
 }
 
+const isValidCpf = (value) => {
+  const d = digitsOnly(value);
+  if (d.length !== 11 || /^(\d)\1+$/.test(d)) return false;
+  const check = (len) => {
+    const sum = d.slice(0, len).split('').reduce((acc, n, i) => acc + Number(n) * (len + 1 - i), 0);
+    const rest = (sum * 10) % 11;
+    return rest === 10 ? 0 : rest;
+  };
+  return check(9) === Number(d[9]) && check(10) === Number(d[10]);
+};
+
+/**
+ * Conferencia fiscal da previa (como no AG Gestao): cada item diz o que vai
+ * para a Receita e se ha algo estranho. level: ok | warning | error.
+ */
+function fiscalChecks(school, taker, drafts) {
+  const fiscal = school.fiscalConfig || {};
+  const taxation = fiscal.taxation || {};
+  const checks = [];
+  const add = (level, label, detail) => checks.push({ level, label, detail });
+  const regime = taxation.taxRegime;
+  const regimeLabel = { simples_nacional: 'Simples Nacional (ME/EPP)', mei: 'MEI', lucro_presumido: 'Lucro presumido', lucro_real: 'Lucro real' }[regime];
+
+  add(regime ? 'ok' : 'error', 'Regime tributário', regimeLabel || 'não informado');
+  const rate = Number(taxation.issRate);
+  if (regime === 'simples_nacional' || regime === 'mei') {
+    add('ok', 'ISS', 'recolhido no DAS do Simples Nacional: a nota não leva alíquota');
+  } else if (Number.isFinite(rate) && rate >= 2 && rate <= 5) {
+    add('ok', 'ISS', `alíquota de ${String(rate).replace('.', ',')}%`);
+  } else {
+    add('error', 'ISS', Number.isFinite(rate) ? `alíquota de ${rate}% fora do intervalo legal (2% a 5%)` : 'alíquota não informada');
+  }
+  add(taxation.issWithheld ? 'warning' : 'ok', 'ISS retido pelo tomador', taxation.issWithheld ? 'Sim: confira com o contador, é raro para pessoa física' : 'Não');
+
+  const national = digitsOnly(taxation.nationalTaxCode);
+  const item = digitsOnly(taxation.serviceListItem).padStart(4, '0');
+  if (national.length !== 6) add('error', 'Código de tributação nacional', 'não informado (6 dígitos, ex.: 080101)');
+  else if (taxation.serviceListItem && national.slice(0, 4) !== item) add('warning', 'Código de tributação nacional', `${national} não corresponde ao item ${taxation.serviceListItem} da LC 116`);
+  else add('ok', 'Código de tributação nacional', national);
+  const nbs = digitsOnly(taxation.nbsCode);
+  add(nbs.length === 9 ? 'ok' : 'warning', 'Código NBS', nbs.length === 9 ? nbs : 'não informado (opcional hoje, pedido pela reforma tributária)');
+
+  const cityCode = schoolCityCode(school);
+  add(cityCode ? 'ok' : 'error', 'Município da escola (IBGE)', cityCode || 'não identificado: confira a cidade em Contato e Endereço');
+  add(school.municipalRegistration ? 'ok' : 'warning', 'Inscrição municipal', school.municipalRegistration || 'não informada');
+
+  if (!taker?.cpf) add('error', 'CPF do tomador', 'não informado');
+  else if (!isValidCpf(taker.cpf)) add('error', 'CPF do tomador', 'CPF inválido: confira o cadastro do responsável');
+  else add('ok', 'CPF do tomador', 'válido');
+  const address = taker?.address || {};
+  const fullAddress = address.street && address.neighborhood && address.city && digitsOnly(address.zipCode).length === 8;
+  add(fullAddress ? 'ok' : 'warning', 'Endereço do tomador', fullAddress ? 'completo' : 'incompleto: a nota sai sem endereço do tomador (permitido para CPF)');
+
+  const today = new Date().toISOString().slice(0, 7);
+  drafts.forEach((draft) => {
+    if (draft.competence > today) add('warning', `Competência ${competenceLabel(draft.competence)}`, 'mês futuro: a nota sai com a data de hoje como competência');
+    if (draft.amountCents <= 0) add('error', 'Valor da nota', 'zerado');
+  });
+  return checks;
+}
+
 /** Tudo o que a janela "Emitir nota fiscal" mostra antes de confirmar. */
-async function preview(schoolId, { studentId, invoiceIds, grouping, takerTutorId } = {}) {
+async function preview(schoolId, { studentId, invoiceIds, grouping, takerTutorId, externalPayments } = {}, { canManage = false } = {}) {
   const ids = normalizeInvoiceIds(invoiceIds);
   if (takerTutorId) assertObjectId(takerTutorId, 'takerTutorId');
+  const external = normalizeExternalPayments(externalPayments);
   const context = await loadContext(schoolId, studentId, ids);
+  context.invoices = context.invoices.map((invoice) => (
+    invoice.status !== 'paid' ? withExternalPayment(invoice, external.get(String(invoice._id))) : invoice
+  ));
   const fiscal = context.school.fiscalConfig || {};
   const effectiveGrouping = ['per_invoice', 'per_request'].includes(grouping) ? grouping : (fiscal.rules?.grouping || 'per_invoice');
   const billable = fiscal.rules?.billableCategories?.length ? fiscal.rules.billableCategories : ['tuition', 'enrollment', 'negotiation', 'other'];
 
   const taker = resolveTaker(context.student, context.tutors, takerTutorId);
   const takerIssues = evaluateTaker(taker);
-  const invoiceProblems = invoiceIssues(ids, context.invoices, context.activeDocs, studentId, billable);
+  const invoiceProblems = invoiceIssues(ids, context.invoices, context.activeDocs, studentId, billable, external, canManage);
   const schoolProblem = readinessIssue(context.school);
   const drafts = buildDrafts({ ...context, taker, invoiceIds: ids, grouping: effectiveGrouping });
 
@@ -260,7 +375,13 @@ async function preview(schoolId, { studentId, invoiceIds, grouping, takerTutorId
       isFinancial: String(context.student.financialTutorId || '') === String(tutor._id),
     })),
     takerIssues,
-    warnings: takerWarnings(taker),
+    warnings: [
+      ...takerWarnings(taker),
+      ...context.invoices.filter((invoice) => invoice.externalPayment).map((invoice) => (
+        `${invoice.description}: pagamento recebido por fora (${EXTERNAL_PAYMENT_LABELS[invoice.externalPayment.method]}) em ${invoice.externalPayment.paidAt.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' })}. O financeiro do aluno não muda.`
+      )),
+    ],
+    fiscalChecks: fiscalChecks(context.school, taker, drafts),
     invoiceIssues: invoiceProblems,
     schoolIssue: schoolProblem,
     documents: drafts,
@@ -371,7 +492,7 @@ async function sendToProvider(document, school, actorId) {
 /** Emissao manual, a pedido do responsavel. */
 async function issue(context, payload = {}) {
   const { schoolId, actorId } = context;
-  const check = await preview(schoolId, payload);
+  const check = await preview(schoolId, payload, { canManage: Boolean(context.canManage) });
   if (!check.canIssue) {
     const reasons = [
       check.schoolIssue?.message,
@@ -423,8 +544,21 @@ async function issue(context, payload = {}) {
         },
         request,
         delivery,
+        externalPayments: draft.invoices.filter((item) => item.externalPayment).map((item) => ({
+          invoice: item.id,
+          paidAt: item.externalPayment.paidAt,
+          method: item.externalPayment.method,
+          amountCents: item.amountCents,
+          note: item.externalPayment.note || undefined,
+          declaredBy: actorId,
+        })),
         events: [
           { type: 'requested', actor: actorId, message: request.note || undefined },
+          ...draft.invoices.filter((item) => item.externalPayment).map((item) => ({
+            type: 'external_payment_declared',
+            actor: actorId,
+            message: `${item.description}: recebido por fora (${EXTERNAL_PAYMENT_LABELS[item.externalPayment.method]})${item.externalPayment.note ? ` - ${item.externalPayment.note}` : ''}`,
+          })),
           ...(delivery.status === 'pending' ? [{ type: 'delivery_requested', actor: actorId, message: delivery.channels.join(', ') }] : []),
         ],
         createdBy: actorId,
@@ -605,6 +739,27 @@ async function retry(context, id) {
 }
 
 /** PDF (DANFSe) de uma nota do Emissor Nacional, montado a partir do XML autorizado. */
+/**
+ * Previa em PDF de uma das notas da janela de emissao, montada com os mesmos
+ * dados que vao para a Receita. Nada e enviado nem numerado.
+ */
+async function previewPdf(schoolId, payload = {}, options = {}) {
+  const check = await preview(schoolId, payload, options);
+  const draft = check.documents[Number(payload.documentIndex) || 0];
+  if (!draft) throw fail('Nenhuma nota para pré-visualizar.', 'FISCAL_NOTHING_TO_PREVIEW', 422);
+  const school = await School.findById(schoolId).select('name legalName cnpj municipalRegistration address contactEmail contactPhone fiscalConfig').lean();
+  const provider = new NationalFiscalProvider(school);
+  const xmlText = provider.previewXml({
+    series: school.fiscalConfig?.numbering?.series || '1',
+    competence: draft.competence,
+    taker: check.taker,
+    description: draft.description,
+    amountCents: draft.amountCents,
+  });
+  const pdf = await danfse.render(xmlText, { preview: true });
+  return { pdf, fileName: `previa-nfse-${draft.competence}.pdf` };
+}
+
 async function getPdf(schoolId, id) {
   const document = await findOwned(schoolId, id, true);
   if (document.provider !== 'national' || !document.xml || !['issued', 'canceled'].includes(document.status)) {
@@ -616,6 +771,8 @@ async function getPdf(schoolId, id) {
 
 module.exports = {
   getPdf,
+  previewPdf,
+  fiscalChecks,
   preview,
   issue,
   list,

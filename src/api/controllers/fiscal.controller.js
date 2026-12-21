@@ -26,7 +26,13 @@ module.exports = {
   issuedHistory: handle((req, ctx) => fiscalConfigService.issuedHistory(ctx.schoolId, { environment: req.query.environment }), { manage: true }),
   removeCertificate: handle((req, ctx) => fiscalConfigService.removeCertificate(ctx.schoolId), { manage: true }),
 
-  preview: handle((req, ctx) => fiscalDocumentService.preview(ctx.schoolId, req.body)),
+  preview: handle((req, ctx) => fiscalDocumentService.preview(ctx.schoolId, req.body, { canManage: ctx.canManage })),
+  previewPdf: handle(async (req, ctx, res) => {
+    const { pdf, fileName } = await fiscalDocumentService.previewPdf(ctx.schoolId, req.body, { canManage: ctx.canManage });
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="${fileName}"`);
+    res.status(200).send(pdf);
+  }),
   issue: handle((req, ctx) => fiscalDocumentService.issue(ctx, req.body), { status: 201 }),
   list: handle((req, ctx) => fiscalDocumentService.list(ctx.schoolId, req.query)),
   getById: handle((req, ctx) => fiscalDocumentService.getById(ctx.schoolId, req.params.id)),
