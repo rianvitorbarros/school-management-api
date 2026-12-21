@@ -17,13 +17,15 @@ function cityCodeOf(city, state) {
 }
 
 /**
- * Codigo IBGE da escola: o informado na configuracao fiscal ou, se vazio, o
- * da cidade/UF do endereco cadastrado em Contato e Endereco.
+ * Codigo IBGE da escola. A cidade/UF de Contato e Endereco manda: se ela for
+ * encontrada na tabela do IBGE, vale o codigo dela (corrige um codigo digitado
+ * errado). Se a cidade nao for reconhecida, vale o codigo informado.
  */
 function schoolCityCode(school = {}) {
+  const fromCity = cityCodeOf(school.address?.city, school.address?.state);
+  if (fromCity) return fromCity;
   const informed = digits(school.fiscalConfig?.issuer?.ibgeCityCode);
-  if (informed.length === 7) return informed;
-  return cityCodeOf(school.address?.city, school.address?.state);
+  return informed.length === 7 ? informed : null;
 }
 
 module.exports = { cityCodeOf, schoolCityCode };

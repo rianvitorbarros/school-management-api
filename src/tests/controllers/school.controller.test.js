@@ -47,3 +47,21 @@ test('school controller rejects access to another school before reading or updat
   assert.equal(updateResponse.body.message, 'Escola nao encontrada.');
   assert.equal(nextCalled, false);
 });
+
+test('CEP e bairro do painel (address[cep], address[district]) vao para os campos do cadastro', () => {
+  const data = SchoolController.normalizeAddressKeys({
+    'address.street': 'TRAVESSA NICODEMOS',
+    'address.cep': '68515-000',
+    'address.district': 'BETANIA',
+  });
+  assert.deepEqual(data, {
+    'address.street': 'TRAVESSA NICODEMOS',
+    'address.zipCode': '68515-000',
+    'address.neighborhood': 'BETANIA',
+  });
+  // Se o campo certo tambem veio, ele vence.
+  assert.deepEqual(
+    SchoolController.normalizeAddressKeys({ 'address.cep': '1', 'address.zipCode': '68515-000' }),
+    { 'address.zipCode': '68515-000' },
+  );
+});

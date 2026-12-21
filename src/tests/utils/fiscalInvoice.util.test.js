@@ -104,6 +104,12 @@ test('checklist de configuracao', () => {
   // Sem codigo IBGE digitado: vale o da cidade/UF do endereco.
   const derived = util.buildReadiness({ ...school, fiscalConfig: { ...school.fiscalConfig, issuer: {} } });
   assert.equal(derived.items.find((item) => item.key === 'issuer_address').done, true);
+  // Codigo digitado errado: a cidade do endereco corrige.
+  const wrong = util.buildReadiness({ ...school, fiscalConfig: { ...school.fiscalConfig, issuer: { ibgeCityCode: '1234567' } } });
+  assert.equal(wrong.items.find((item) => item.key === 'issuer_address').done, true);
+  const { schoolCityCode } = require('../../api/gateways/fiscal/national/ibge');
+  assert.equal(schoolCityCode({ ...school, fiscalConfig: { issuer: { ibgeCityCode: '1234567' } } }), '1505536');
+  assert.equal(schoolCityCode({ address: { city: 'Cidade Inexistente', state: 'PA' }, fiscalConfig: { issuer: { ibgeCityCode: '1505536' } } }), '1505536');
   const unknownCity = util.buildReadiness({ ...school, address: { ...school.address, city: 'Cidade Inexistente' }, fiscalConfig: { ...school.fiscalConfig, issuer: {} } });
   assert.equal(unknownCity.items.find((item) => item.key === 'issuer_address').done, false);
 });

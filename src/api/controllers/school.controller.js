@@ -1,5 +1,16 @@
 const SchoolService = require('../services/school.service');
 
+const ADDRESS_ALIASES = { 'address.cep': 'address.zipCode', 'address.district': 'address.neighborhood' };
+
+function normalizeAddressKeys(updateData) {
+    Object.entries(ADDRESS_ALIASES).forEach(([alias, field]) => {
+        if (updateData[alias] === undefined) return;
+        if (updateData[field] === undefined) updateData[field] = updateData[alias];
+        delete updateData[alias];
+    });
+    return updateData;
+}
+
 function ensureSchoolScope(req, res) {
     const authenticatedSchoolId = req.user?.school_id || req.user?.schoolId;
 
@@ -30,7 +41,7 @@ class SchoolController {
                     zipCode: createData['address[zipCode]'] || createData['address[cep]'],
                     street: createData['address[street]'],
                     number: createData['address[number]'],
-                    district: createData['address[district]'] || createData['address[neighborhood]'],
+                    neighborhood: createData['address[neighborhood]'] || createData['address[district]'],
                     city: createData['address[city]'],
                     state: createData['address[state]']
                 };
@@ -144,6 +155,11 @@ class SchoolController {
                 }
             });
 
+            // O painel manda o CEP como address[cep] / bairro como address[district],
+            // mas o cadastro guarda address.zipCode / address.neighborhood: sem
+            // este ajuste o CEP era descartado em silencio.
+            normalizeAddressKeys(updateData);
+
             console.log('⚙️ [DEBUG] UPDATE DATA (DOT NOTATION - FINAL):', JSON.stringify(updateData, null, 2));
 
             // Validação de segurança no log: Se tivermos clientId mas sem chave privada, e estiver em dot notation, OK.
@@ -182,3 +198,4 @@ class SchoolController {
 }
 
 module.exports = new SchoolController();
+module.exports.normalizeAddressKeys = normalizeAddressKeys;
