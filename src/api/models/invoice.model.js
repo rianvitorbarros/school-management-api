@@ -72,6 +72,12 @@ const invoiceSchema = new Schema(
       index: true,
     },
     description: { type: String, required: true },
+    // O que esta sendo cobrado. Opcional: quando ausente, a categoria e
+    // deduzida da descricao (ver utils/fiscalInvoice.util.js).
+    category: {
+      type: String,
+      enum: ['tuition', 'enrollment', 'negotiation', 'material', 'uniform', 'event', 'other'],
+    },
     value: { type: Number, required: true }, // Em centavos
     dueDate: { type: Date, required: true },
     status: {
