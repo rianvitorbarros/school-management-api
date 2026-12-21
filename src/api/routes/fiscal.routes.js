@@ -19,6 +19,7 @@ router.get('/config/issued-history', controller.issuedHistory);
 
 // Notas fiscais (ficha do aluno > Financeiro / Notas Fiscais)
 router.post('/documents/preview', controller.preview);
+router.post('/documents/preview-pdf', controller.previewPdf);
 router.post('/documents', controller.issue);
 router.get('/documents', controller.list);
 router.get('/documents/:id', controller.getById);

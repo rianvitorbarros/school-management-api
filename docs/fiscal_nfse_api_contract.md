@@ -307,3 +307,35 @@ corrigir o cadastro).
 3. Aba global "Notas Fiscais" no módulo Mensalidades e exportação do mês.
 4. Emissão automática no pagamento (pede um ponto único de "cobrança paga";
    hoje há cinco caminhos que marcam a cobrança como paga).
+
+## Prévia e pagamento recebido por fora
+
+### `POST /api/fiscal/documents/preview-pdf`
+
+Mesmo corpo de `/documents/preview` (+ `documentIndex`, padrão 0). Devolve a
+**prévia em PDF** da nota, montada com os mesmos dados da DPS que iria para a
+Receita (prestador, tomador, serviço, tributação e valores), sem número, sem
+chave e com a marca "PRÉVIA". Nada é enviado nem numerado.
+
+### `fiscalChecks` em `/documents/preview`
+
+Lista `{ level: ok|warning|error, label, detail }` com a conferência fiscal:
+regime, ISS (Simples: recolhido no DAS; fora dele: alíquota entre 2% e 5%),
+ISS retido, código de tributação nacional x item da LC 116, NBS, município
+(IBGE), inscrição municipal, CPF e endereço do tomador, competência e valor.
+
+### `externalPayments` (preview e emissão)
+
+Para cobranças que não constam pagas (pendentes, vencidas ou canceladas porque
+o responsável pagou por fora):
+
+```json
+{ "externalPayments": [{ "invoiceId": "...", "paidAt": "2026-12-05", "method": "pix|cash|transfer|card|other", "amountCents": 40000, "note": "Pix direto" }] }
+```
+
+Só a direção/coordenação pode declarar (`EXTERNAL_PAYMENT_FORBIDDEN` para a
+secretaria). `amountCents` é opcional (padrão: valor da cobrança). O
+financeiro do aluno **não muda**; a declaração fica gravada na nota
+(`externalPayments`) e no histórico (`external_payment_declared`). Sem a
+declaração, a cobrança não paga continua bloqueada (`INVOICE_NOT_PAID`).
+

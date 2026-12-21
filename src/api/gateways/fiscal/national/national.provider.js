@@ -130,6 +130,35 @@ class NationalFiscalProvider {
     };
   }
 
+  /** Proximo numero de DPS sem reservar (para a previa). */
+  peekDpsNumber() {
+    const numbering = this.school.fiscalConfig?.numbering || {};
+    const last = Number(numbering.dpsLast?.[this.environment]) || 0;
+    return Math.max(last + 1, Number(numbering.nextNumber) || 1);
+  }
+
+  /**
+   * XML no formato da NFS-e (infNFSe com a DPS dentro), sem assinatura e sem
+   * numero da Receita, so para desenhar a previa. Nada e enviado.
+   */
+  previewXml(payload) {
+    const school = this.school;
+    const dps = this.buildDps(payload, this.peekDpsNumber());
+    const { infDps } = xml.buildInfDps(dps);
+    const tag = (name, value) => (value === undefined || value === null || value === '' ? '' : `<${name}>${xml.escapeText(value)}</${name}>`);
+    const address = school.address || {};
+    const amount = xml.formatAmount(payload.amountCents);
+    const rate = Number(dps.values.issRate);
+    const iss = Number.isFinite(rate) && rate > 0 ? ((payload.amountCents * rate) / 10000).toFixed(2) : undefined;
+    return `<NFSe xmlns="${xml.NAMESPACE}" versao="${xml.LAYOUT_VERSION}"><infNFSe Id="NFSPREVIA">`
+      + `<nNFSe></nNFSe>`
+      + `<emit>${tag('CNPJ', digits(school.cnpj))}${tag('IM', dps.issuer.municipalRegistration)}${tag('xNome', school.legalName || school.name)}`
+      + `<enderNac>${tag('xLgr', address.street)}${tag('nro', address.number)}${tag('xBairro', address.neighborhood)}${tag('cMun', dps.issuer.cityCode)}${tag('UF', address.state)}${tag('CEP', digits(address.zipCode))}</enderNac>`
+      + `${tag('email', school.contactEmail)}</emit>`
+      + `<valores>${iss ? `${tag('vBC', amount)}${tag('pAliqAplic', rate.toFixed(2))}${tag('vISSQN', iss)}` : ''}${tag('vLiq', amount)}</valores>`
+      + `<DPS>${infDps}</DPS></infNFSe></NFSe>`;
+  }
+
   /** Monta e assina a DPS. Nao envia nada. */
   signDps(dps, certificate) {
     const { id, infDps } = xml.buildInfDps(dps);

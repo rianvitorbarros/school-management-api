@@ -82,6 +82,13 @@ function extract(xml) {
       description: readTag(infDps, 'xDescServ') || '',
       place: cityName(readTag(infDps, 'cLocPrestacao')),
     },
+    taxation: {
+      simplesOption: readTag(section(infDps, 'regTrib'), 'opSimpNac'),
+      issRetention: readTag(infDps, 'tpRetISSQN'),
+      issRate: readTag(infDps, 'pAliq'),
+      municipalTaxCode: readTag(infDps, 'cTribMun'),
+      nbsCode: readTag(infDps, 'cNBS'),
+    },
     values: {
       service: readTag(infDps, 'vServ'),
       issBase: readTag(values, 'vBC'),
@@ -110,7 +117,13 @@ function wrap(font, size, value, width) {
 // As fontes padrao do PDF so desenham WinAnsi; troca o que estiver fora.
 const safe = (value) => String(value ?? '').replace(/[^\x20-\x7E\u00A0-\u00FF\n]/g, '?');
 
-async function render(xml, { canceled = false } = {}) {
+const SIMPLES_LABELS = {
+  1: 'Não optante pelo Simples Nacional',
+  2: 'Simples Nacional - MEI',
+  3: 'Simples Nacional - ME/EPP',
+};
+
+async function render(xml, { canceled = false, preview = false } = {}) {
   const data = extract(xml);
   const pdf = await PDFDocument.create();
   pdf.setTitle(`NFS-e ${data.number || ''}`);
@@ -127,19 +140,28 @@ async function render(xml, { canceled = false } = {}) {
     page.drawText(safe(value), { x, y: top, size, font, color });
   };
 
-  // Cabecalho com o QR Code da consulta publica.
-  const qr = await QRCode.toBuffer(`${PUBLIC_QUERY_URL}${data.accessKey}`, { errorCorrectionLevel: 'M', margin: 0, width: 200 });
-  const qrImage = await pdf.embedPng(qr);
-  page.drawImage(qrImage, { x: margin + width - 72, y: y - 72, width: 72, height: 72 });
-  draw('DANFSe', margin, y - 16, 18, bold);
-  draw('Documento Auxiliar da Nota Fiscal de Serviço Eletrônica', margin, y - 32, 10, regular, gray);
-  draw(`NFS-e nº ${data.number || '-'}`, margin, y - 52, 13, bold);
-  draw(`Emitida em ${formatDateTime(data.processedAt || data.issuedAt)}  ·  Competência ${formatDateTime(data.competence)}  ·  DPS ${data.dpsSeries || '-'}/${data.dpsNumber || '-'}`, margin, y - 66, 8.5, regular, gray);
-  y -= 86;
-  draw('Chave de acesso', margin, y, 8, bold, gray);
-  draw(data.accessKey.replace(/(\d{5})(?=\d)/g, '$1 '), margin, y - 12, 9.5, bold);
-  draw('Consulte a autenticidade pelo QR Code ou pela chave de acesso em www.nfse.gov.br/ConsultaPublica', margin, y - 25, 7.5, regular, gray);
-  y -= 40;
+  if (preview) {
+    // Previa: sem numero, sem chave e sem QR Code (a nota ainda nao existe).
+    draw('PRÉVIA DA NFS-e', margin, y - 16, 18, bold);
+    draw('Conferência antes da emissão - este documento não tem valor fiscal', margin, y - 32, 10, regular, gray);
+    draw('Número da NFS-e: definido pela Receita ao emitir', margin, y - 52, 12, bold);
+    draw(`Competência ${formatDateTime(data.competence)}  ·  DPS ${data.dpsSeries || '-'}/${data.dpsNumber || '-'}  ·  ${data.environment === 2 ? 'Ambiente de testes (Produção Restrita)' : 'Produção'}`, margin, y - 66, 8.5, regular, gray);
+    y -= 86;
+  } else {
+    // Cabecalho com o QR Code da consulta publica.
+    const qr = await QRCode.toBuffer(`${PUBLIC_QUERY_URL}${data.accessKey}`, { errorCorrectionLevel: 'M', margin: 0, width: 200 });
+    const qrImage = await pdf.embedPng(qr);
+    page.drawImage(qrImage, { x: margin + width - 72, y: y - 72, width: 72, height: 72 });
+    draw('DANFSe', margin, y - 16, 18, bold);
+    draw('Documento Auxiliar da Nota Fiscal de Serviço Eletrônica', margin, y - 32, 10, regular, gray);
+    draw(`NFS-e nº ${data.number || '-'}`, margin, y - 52, 13, bold);
+    draw(`Emitida em ${formatDateTime(data.processedAt || data.issuedAt)}  ·  Competência ${formatDateTime(data.competence)}  ·  DPS ${data.dpsSeries || '-'}/${data.dpsNumber || '-'}`, margin, y - 66, 8.5, regular, gray);
+    y -= 86;
+    draw('Chave de acesso', margin, y, 8, bold, gray);
+    draw(data.accessKey.replace(/(\d{5})(?=\d)/g, '$1 '), margin, y - 12, 9.5, bold);
+    draw('Consulte a autenticidade pelo QR Code ou pela chave de acesso em www.nfse.gov.br/ConsultaPublica', margin, y - 25, 7.5, regular, gray);
+    y -= 40;
+  }
 
   const box = (title, rows) => {
     const lineHeight = 12.5;
@@ -170,6 +192,18 @@ async function render(xml, { canceled = false } = {}) {
     ['Local da prestação', data.service.place],
     ['Descrição', data.service.description],
   ]);
+  if (preview) {
+    const simples = SIMPLES_LABELS[data.taxation.simplesOption] || '-';
+    box('Tributação (como será enviada à Receita)', [
+      ['Regime', simples],
+      ['ISS', data.taxation.simplesOption === '1'
+        ? `alíquota ${data.taxation.issRate ? `${String(data.taxation.issRate).replace('.', ',')}%` : 'não informada'}`
+        : 'recolhido no DAS do Simples Nacional (sem alíquota na nota)'],
+      ['ISS retido pelo tomador', data.taxation.issRetention === '2' ? 'Sim' : 'Não'],
+      ['Código NBS', data.taxation.nbsCode],
+      ['Código de tributação municipal', data.taxation.municipalTaxCode],
+    ]);
+  }
   box('Valores', [
     ['Valor do serviço', money(data.values.service)],
     ['Base de cálculo do ISS', money(data.values.issBase)],
@@ -183,7 +217,8 @@ async function render(xml, { canceled = false } = {}) {
       x: 90, y: 280, size: 46, font: bold, color, opacity: 0.18, rotate: degrees(35),
     });
   };
-  if (data.environment === 2) stamp('SEM VALOR FISCAL', rgb(0.8, 0.1, 0.1));
+  if (preview) stamp('PRÉVIA', rgb(0.15, 0.3, 0.8));
+  else if (data.environment === 2) stamp('SEM VALOR FISCAL', rgb(0.8, 0.1, 0.1));
   if (canceled) stamp('NFS-e CANCELADA', rgb(0.8, 0.1, 0.1));
 
   return Buffer.from(await pdf.save());
