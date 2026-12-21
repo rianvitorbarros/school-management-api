@@ -355,3 +355,21 @@ financeiro do aluno **não muda**; a declaração fica gravada na nota
 (`externalPayments`) e no histórico (`external_payment_declared`). Sem a
 declaração, a cobrança não paga continua bloqueada (`INVOICE_NOT_PAID`).
 
+### `manualItems` (preview e emissão): mês pago antes do sistema
+
+Para meses que não existem como cobrança (a escola ainda não usava o sistema):
+
+```json
+{ "manualItems": [{ "competence": "2026-01", "category": "tuition", "amountCents": 40000, "paidAt": "2026-01-08", "method": "cash", "note": "..." }] }
+```
+
+- Só direção/coordenação (`MANUAL_ITEM_FORBIDDEN`). `invoiceIds` pode vir vazio
+  quando há `manualItems`.
+- O mês entra na nota como mais uma cobrança (texto, valor e agrupamento) e é
+  gravado em `manualItems`; `manualKeys` (`AAAA-MM:categoria`) impede uma
+  segunda nota ativa do mesmo mês para o aluno (`MANUAL_ITEM_ALREADY_HAS_DOCUMENT`,
+  também garantido por índice único).
+- Se o mês já existe como cobrança no sistema, a API recusa
+  (`MANUAL_ITEM_EXISTS_IN_SYSTEM`) e pede para selecionar a cobrança.
+- Evento `manual_item_declared` no histórico. O financeiro não muda.
+

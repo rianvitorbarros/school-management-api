@@ -84,9 +84,13 @@ async function withStubs(data, fn, { activeDocs = [], onCreate } = {}) {
   School.findByIdAndUpdate = () => chain(() => { simulated += 1; return { fiscalConfig: { numbering: { simulatedLast: simulated } } }; });
   Student.findOne = () => chain(data.student);
   Tutor.find = () => chain(data.tutors);
-  Invoice.find = (filter) => chain(Object.values(data.invoices).filter((inv) => filter._id.$in.map(String).includes(String(inv._id))));
+  Invoice.find = (filter) => chain(Object.values(data.invoices).filter((inv) => (filter._id
+    ? filter._id.$in.map(String).includes(String(inv._id))
+    : String(inv.student) === String(filter.student) && inv.dueDate >= filter.dueDate.$gte && inv.dueDate < filter.dueDate.$lt)));
   Enrollment.find = () => chain(data.enrollments);
-  FiscalDocument.find = () => chain(activeDocs);
+  FiscalDocument.find = (filter = {}) => chain(filter.manualKeys
+    ? activeDocs.filter((doc) => (doc.manualKeys || []).some((key) => filter.manualKeys.$in.includes(key)))
+    : activeDocs.filter((doc) => !filter.invoices || (doc.invoices || []).some((inv) => filter.invoices.$in.map(String).includes(String(inv)))));
   FiscalDocument.create = async (payload) => {
     if (onCreate) onCreate(payload);
     const doc = new FiscalDocument(payload);
@@ -357,6 +361,57 @@ test('pago por fora: a gestao declara e a nota sai pelo valor recebido', async (
   await assert.rejects(
     () => service.preview(String(data.schoolId), { ...body, externalPayments: [{ invoiceId: String(canceled._id) }] }, { canManage: true }),
     /data em que o pagamento/
+  );
+});
+
+test('mes avulso: mes pago antes do sistema entra na nota so pela gestao', async () => {
+  const data = fixture();
+  const manualItems = [{ competence: '2026-01', amountCents: 40000, paidAt: '2026-01-08', method: 'cash', note: 'Pago na secretaria antes do sistema' }];
+  const body = { studentId: String(data.studentId), invoiceIds: [String(data.invoices.paidNov._id)], manualItems, grouping: 'per_request' };
+
+  await withStubs(data, async ({ created }) => {
+    const staff = await service.preview(String(data.schoolId), body, { canManage: false });
+    assert.equal(staff.canIssue, false);
+    assert.equal(staff.invoiceIssues[0].code, 'MANUAL_ITEM_FORBIDDEN');
+
+    const manager = await service.preview(String(data.schoolId), body, { canManage: true });
+    assert.equal(manager.canIssue, true);
+    const [draft] = manager.documents;
+    assert.equal(draft.amountCents, 125000);
+    assert.equal(draft.invoices[0].manual, true);
+    assert.equal(draft.invoices[0].competence, '2026-01');
+    assert.match(draft.description, /às mensalidades de janeiro e novembro de 2026 da aluna/);
+    assert.ok(manager.warnings.some((text) => /antes de a escola usar o sistema/.test(text)));
+
+    const result = await service.issue({ schoolId: String(data.schoolId), actorId: String(id()), canManage: true }, body);
+    assert.equal(result.documents.length, 1);
+    assert.deepEqual(created[0].invoices.map(String), [String(data.invoices.paidNov._id)]);
+    assert.deepEqual([...created[0].manualKeys], ['2026-01:tuition']);
+    assert.equal(created[0].manualItems[0].method, 'cash');
+    assert.equal(created[0].manualItems[0].amountCents, 40000);
+    assert.ok(created[0].events.some((event) => event.type === 'manual_item_declared'));
+    assert.equal(created[0].externalPayments.length, 0);
+  });
+
+  // So o mes avulso (sem cobranca nenhuma) tambem pode.
+  await withStubs(data, async () => {
+    const only = await service.preview(String(data.schoolId), { studentId: String(data.studentId), invoiceIds: [], manualItems }, { canManage: true });
+    assert.equal(only.canIssue, true);
+    assert.equal(only.documents[0].amountCents, 40000);
+  });
+
+  // Mes que ja tem nota avulsa, ou que ja existe como cobranca, e bloqueado.
+  await withStubs(data, async () => {
+    const result = await service.preview(String(data.schoolId), { ...body, manualItems: [...manualItems, { competence: '2026-10', amountCents: 85000, paidAt: '2026-10-05', method: 'pix' }] }, { canManage: true });
+    const codes = result.invoiceIssues.map((item) => item.code);
+    assert.ok(codes.includes('MANUAL_ITEM_ALREADY_HAS_DOCUMENT'));
+    assert.ok(codes.includes('MANUAL_ITEM_EXISTS_IN_SYSTEM'));
+    assert.equal(result.canIssue, false);
+  }, { activeDocs: [{ _id: id(), number: '130', invoices: [], manualKeys: ['2026-01:tuition'] }] });
+
+  await assert.rejects(
+    () => service.preview(String(data.schoolId), { ...body, manualItems: [{ competence: '2026-01', paidAt: '2026-01-08' }] }, { canManage: true }),
+    /valor recebido no mês avulso/
   );
 });
 

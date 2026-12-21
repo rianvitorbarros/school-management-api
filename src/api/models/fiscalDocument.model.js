@@ -29,7 +29,7 @@ const eventSchema = new Schema(
         'cancel_requested',
         'canceled',
         'delivery_requested',
-        'external_payment_declared',
+        'external_payment_declared', 'manual_item_declared',
       ],
       required: true,
     },
@@ -81,6 +81,24 @@ const fiscalDocumentSchema = new Schema(
     discountCents: { type: Number, default: 0 },
     lateFeesCents: { type: Number, default: 0 },
     description: { type: String, required: true },
+    // Meses pagos antes de a escola usar o sistema (sem cobranca cadastrada),
+    // declarados pela gestao. manualKeys = "AAAA-MM:categoria" impede nota repetida.
+    manualItems: [
+      new Schema(
+        {
+          competence: String,
+          category: String,
+          description: String,
+          amountCents: Number,
+          paidAt: Date,
+          method: { type: String, enum: ['pix', 'cash', 'transfer', 'card', 'other'] },
+          note: String,
+          declaredBy: { type: Schema.Types.ObjectId, ref: 'User' },
+        },
+        { _id: false }
+      ),
+    ],
+    manualKeys: [{ type: String }],
     // Cobrancas pagas fora do sistema (Pix direto, boleto cancelado...), declaradas pela gestao.
     externalPayments: [
       new Schema(
@@ -162,11 +180,21 @@ const fiscalDocumentSchema = new Schema(
   { timestamps: true }
 );
 
-fiscalDocumentSchema.index(
-  { school_id: 1, invoices: 1 },
-  { unique: true, partialFilterExpression: { active: true }, name: 'one_active_fiscal_document_per_invoice' }
-);
+// Nota so com meses avulsos nao tem cobranca: o indice ignora a lista vazia.
+const ACTIVE_INVOICE_INDEX = {
+  unique: true,
+  partialFilterExpression: { active: true, 'invoices.0': { $exists: true } },
+  name: 'one_active_fiscal_document_per_invoice',
+};
+const ACTIVE_MANUAL_INDEX = {
+  unique: true,
+  partialFilterExpression: { active: true, 'manualKeys.0': { $exists: true } },
+  name: 'one_active_fiscal_document_per_manual_month',
+};
+fiscalDocumentSchema.index({ school_id: 1, invoices: 1 }, ACTIVE_INVOICE_INDEX);
+fiscalDocumentSchema.index({ school_id: 1, student: 1, manualKeys: 1 }, ACTIVE_MANUAL_INDEX);
 fiscalDocumentSchema.index({ school_id: 1, student: 1, createdAt: -1 });
 fiscalDocumentSchema.index({ school_id: 1, status: 1, createdAt: -1 });
+
 
 module.exports = mongoose.model('FiscalDocument', fiscalDocumentSchema);
