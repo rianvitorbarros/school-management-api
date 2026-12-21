@@ -100,4 +100,10 @@ test('checklist de configuracao', () => {
   const otherCnpj = util.buildReadiness({ ...school, fiscalConfig: { ...school.fiscalConfig, certificate: { validUntil: new Date(Date.now() + 86400000), taxId: '99999999000191' } } });
   assert.equal(otherCnpj.items.find((item) => item.key === 'certificate').done, false);
   assert.equal(util.buildReadiness({ legalName: 'X', cnpj: VALID_CNPJ }).canIssueSimulation, true);
+
+  // Sem codigo IBGE digitado: vale o da cidade/UF do endereco.
+  const derived = util.buildReadiness({ ...school, fiscalConfig: { ...school.fiscalConfig, issuer: {} } });
+  assert.equal(derived.items.find((item) => item.key === 'issuer_address').done, true);
+  const unknownCity = util.buildReadiness({ ...school, address: { ...school.address, city: 'Cidade Inexistente' }, fiscalConfig: { ...school.fiscalConfig, issuer: {} } });
+  assert.equal(unknownCity.items.find((item) => item.key === 'issuer_address').done, false);
 });

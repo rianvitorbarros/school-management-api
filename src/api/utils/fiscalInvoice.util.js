@@ -1,3 +1,4 @@
+const { schoolCityCode } = require('../gateways/fiscal/national/ibge');
 /**
  * Regras puras (sem banco) da emissao de NFS-e: categoria da cobranca,
  * competencia, valores, texto da nota, conferencia do tomador e checklist
@@ -179,7 +180,6 @@ function takerWarnings(taker) {
 function buildReadiness(school = {}, now = new Date()) {
   const fiscal = school.fiscalConfig || {};
   const taxation = fiscal.taxation || {};
-  const issuer = fiscal.issuer || {};
   const address = school.address || {};
   const certificate = fiscal.certificate || {};
   const certificateValid = Boolean(
@@ -192,7 +192,7 @@ function buildReadiness(school = {}, now = new Date()) {
     { key: 'municipal_registration', group: 'issuer', label: 'Inscrição municipal', done: Boolean(String(school.municipalRegistration || '').trim()) },
     {
       key: 'issuer_address', group: 'issuer', label: 'Endereço com CEP e código IBGE',
-      done: Boolean(address.street && address.city && address.state) && digitsOnly(address.zipCode).length === 8 && digitsOnly(issuer.ibgeCityCode).length === 7,
+      done: Boolean(address.street && address.city && address.state) && digitsOnly(address.zipCode).length === 8 && String(schoolCityCode(school) || '').length === 7,
     },
     { key: 'tax_regime', group: 'taxation', label: 'Regime tributário', done: Boolean(taxation.taxRegime) },
     { key: 'service_item', group: 'taxation', label: 'Serviço prestado (LC 116)', done: Boolean(String(taxation.serviceListItem || '').trim()) },

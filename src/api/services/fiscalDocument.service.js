@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { schoolCityCode } = require('../gateways/fiscal/national/ibge');
 
 const FiscalDocument = require('../models/fiscalDocument.model');
 const Invoice = require('../models/invoice.model');
@@ -294,7 +295,7 @@ function issuerSnapshot(school) {
     address: {
       ...addressSnapshot(school.address || {}),
       complement: school.fiscalConfig?.issuer?.addressComplement || '',
-      ibgeCityCode: school.fiscalConfig?.issuer?.ibgeCityCode || '',
+      ibgeCityCode: schoolCityCode(school) || '',
     },
   };
 }
