@@ -205,6 +205,9 @@ function buildReadiness(school = {}, now = new Date()) {
 
   const doneCount = items.filter((item) => item.done).length;
   const identityDone = items[0].done;
+  // Emissor Nacional na Producao Restrita: o minimo que a Receita confere.
+  const nationalKeys = ['issuer_identity', 'issuer_address', 'tax_regime', 'national_tax_code', 'certificate'];
+  const nationalMissing = items.filter((item) => nationalKeys.includes(item.key) && !item.done).map((item) => item.label);
   return {
     items,
     doneCount,
@@ -212,6 +215,8 @@ function buildReadiness(school = {}, now = new Date()) {
     environment: fiscal.environment || 'homologation',
     provider: fiscal.provider || 'simulated',
     canIssueSimulation: identityDone,
+    canIssueNationalTest: nationalMissing.length === 0,
+    nationalMissing,
     canIssueProduction: doneCount === items.length,
   };
 }

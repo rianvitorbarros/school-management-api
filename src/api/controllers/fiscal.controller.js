@@ -22,6 +22,7 @@ module.exports = {
   getConfig: handle((req, ctx) => fiscalConfigService.getConfig(ctx.schoolId)),
   updateConfig: handle((req, ctx) => fiscalConfigService.updateConfig(ctx.schoolId, req.body, ctx.actorId), { manage: true }),
   uploadCertificate: handle((req, ctx) => fiscalConfigService.uploadCertificate(ctx.schoolId, req.body, ctx.actorId), { manage: true }),
+  checkConnection: handle((req, ctx) => fiscalConfigService.checkConnection(ctx.schoolId), { manage: true }),
   removeCertificate: handle((req, ctx) => fiscalConfigService.removeCertificate(ctx.schoolId), { manage: true }),
 
   preview: handle((req, ctx) => fiscalDocumentService.preview(ctx.schoolId, req.body)),
@@ -33,6 +34,12 @@ module.exports = {
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
     res.status(200).send(xml);
+  }),
+  getPdf: handle(async (req, ctx, res) => {
+    const { pdf, fileName } = await fiscalDocumentService.getPdf(ctx.schoolId, req.params.id);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    res.status(200).send(pdf);
   }),
   cancel: handle((req, ctx) => fiscalDocumentService.cancel(ctx, req.params.id, req.body), { manage: true }),
   retry: handle((req, ctx) => fiscalDocumentService.retry(ctx, req.params.id)),

@@ -9,6 +9,7 @@ const Enrollment = require('../models/enrollment.model');
 const { ApiError } = require('../utils/apiError');
 const { createFiscalProvider } = require('../gateways/fiscal/fiscalProvider.factory');
 const SimulatedFiscalProvider = require('../gateways/fiscal/simulated.provider');
+const danfse = require('../gateways/fiscal/national/danfse');
 const {
   CATEGORY_LABELS,
   DEFAULT_DESCRIPTION_TEMPLATE,
@@ -220,6 +221,9 @@ function readinessIssue(school) {
   if (environment === 'production' && !readiness.canIssueProduction) {
     return { code: 'FISCAL_NOT_READY', message: 'A configuração fiscal da escola está incompleta para emitir notas com valor fiscal.' };
   }
+  if (environment !== 'production' && readiness.provider === 'national' && !readiness.canIssueNationalTest) {
+    return { code: 'FISCAL_NOT_READY', message: `Para emitir no ambiente de testes da Receita, complete: ${readiness.nationalMissing.join(', ')}.` };
+  }
   if (environment !== 'production' && !readiness.canIssueSimulation) {
     return { code: 'FISCAL_NOT_READY', message: 'Cadastre a razão social e um CNPJ válido da escola em Configurações antes de emitir.' };
   }
@@ -320,6 +324,13 @@ async function sendToProvider(document, school, actorId) {
       service: document.service,
       description: document.description,
       amountCents: document.amountCents,
+    }, {
+      // Emissor Nacional: um envio anterior sem resposta e conferido pelo Id da DPS.
+      previousDpsId: document.status === 'processing' ? document.dpsId : undefined,
+      onPrepared: async (dpsId) => {
+        document.dpsId = dpsId;
+        await document.save();
+      },
     });
   } catch (error) {
     result = {
@@ -328,22 +339,27 @@ async function sendToProvider(document, school, actorId) {
     };
   }
 
+  if (result.dpsId) document.dpsId = result.dpsId;
   document.externalId = result.externalId || document.externalId;
   if (result.status === 'issued') {
     document.status = 'issued';
     document.active = true;
     document.number = result.number;
     document.verificationCode = result.verificationCode;
+    if (result.accessKey) document.accessKey = result.accessKey;
     document.issuedAt = result.issuedAt || new Date();
     document.pdfUrl = result.pdfUrl || document.pdfUrl;
     if (result.xml) document.xml = result.xml;
     document.rejection = undefined;
     document.events.push({ type: 'issued', actor: actorId, message: `Nota ${result.number}` });
   } else if (result.status === 'processing') {
+    // Sem resposta da Receita: continua ativa (a cobranca fica reservada) ate o reenvio conferir.
     document.status = 'processing';
+    document.rejection = result.rejection;
   } else {
     document.status = 'rejected';
     document.active = false;
+    document.dpsId = undefined;
     document.rejection = result.rejection || { code: 'REJECTED', message: 'A nota foi recusada pelo emissor.' };
     document.events.push({ type: 'rejected', actor: actorId, message: document.rejection.message });
   }
@@ -497,7 +513,7 @@ async function getXml(schoolId, id) {
   return { xml: document.xml, fileName: `nfse-${document.number || document._id}.xml` };
 }
 
-async function cancel(context, id, { reason } = {}) {
+async function cancel(context, id, { reason, reasonCode } = {}) {
   const text = String(reason || '').trim();
   if (text.length < 15) {
     throw fail('Informe o motivo do cancelamento (pelo menos 15 caracteres).', 'FISCAL_CANCEL_REASON_REQUIRED');
@@ -506,11 +522,17 @@ async function cancel(context, id, { reason } = {}) {
   if (document.status !== 'issued') {
     throw fail('Somente notas emitidas podem ser canceladas.', 'FISCAL_CANCEL_INVALID_STATUS', 409);
   }
-  const school = await School.findById(context.schoolId).select('name fiscalConfig').lean();
+  const school = await School.findById(context.schoolId).select('name cnpj fiscalConfig').lean();
   document.events.push({ type: 'cancel_requested', actor: context.actorId, message: text });
   // Nota de teste se cancela no emissor de teste, mesmo que a escola ja use outro.
   const provider = document.provider === 'simulated' ? new SimulatedFiscalProvider(school) : createFiscalProvider(school);
-  const result = await provider.cancel(document, text);
+  const code = [1, 2, 9].includes(Number(reasonCode)) ? Number(reasonCode) : 9;
+  let result;
+  try {
+    result = await provider.cancel(document, text, { reasonCode: code });
+  } catch (error) {
+    result = { status: 'rejected', rejection: { message: error.message } };
+  }
 
   if (result.status !== 'canceled') {
     await document.save();
@@ -527,6 +549,13 @@ async function cancel(context, id, { reason } = {}) {
 /** Tenta de novo uma nota recusada, com os dados atuais do responsavel. */
 async function retry(context, id) {
   const document = await findOwned(context.schoolId, id);
+  // Envio sem resposta da Receita: confere pelo Id da DPS (nao emite em dobro).
+  if (document.status === 'processing' && document.provider === 'national') {
+    const school = await School.findById(context.schoolId).select('name legalName cnpj municipalRegistration address fiscalConfig').lean();
+    document.events.push({ type: 'retry_requested', actor: context.actorId });
+    await sendToProvider(document, school, context.actorId);
+    return getById(context.schoolId, id);
+  }
   if (document.status !== 'rejected') {
     throw fail('Somente notas recusadas podem ser reenviadas.', 'FISCAL_RETRY_INVALID_STATUS', 409);
   }
@@ -574,7 +603,18 @@ async function retry(context, id) {
   return getById(context.schoolId, id);
 }
 
+/** PDF (DANFSe) de uma nota do Emissor Nacional, montado a partir do XML autorizado. */
+async function getPdf(schoolId, id) {
+  const document = await findOwned(schoolId, id, true);
+  if (document.provider !== 'national' || !document.xml || !['issued', 'canceled'].includes(document.status)) {
+    throw fail('O PDF só existe para notas emitidas pelo Emissor Nacional.', 'FISCAL_PDF_NOT_AVAILABLE', 404);
+  }
+  const pdf = await danfse.render(document.xml, { canceled: document.status === 'canceled' });
+  return { pdf, fileName: `nfse-${document.number || document._id}.pdf` };
+}
+
 module.exports = {
+  getPdf,
   preview,
   issue,
   list,

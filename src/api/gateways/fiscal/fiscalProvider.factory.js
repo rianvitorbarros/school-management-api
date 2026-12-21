@@ -1,5 +1,6 @@
 const { ApiError } = require('../../utils/apiError');
 const SimulatedFiscalProvider = require('./simulated.provider');
+const { NationalFiscalProvider } = require('./national/national.provider');
 
 /**
  * Escolhe o emissor de NFS-e da escola.
@@ -9,8 +10,8 @@ const SimulatedFiscalProvider = require('./simulated.provider');
  *                        externalId?, issuedAt?, xml?, pdfUrl?, rejection?: { code, message } }
  *   cancel(document, reason) -> { status: 'canceled'|'rejected', canceledAt?, rejection? }
  *
- * O Emissor Nacional e o sistema da prefeitura entram aqui quando o contador
- * da escola confirmar qual deles Parauapebas usa.
+ * national: Emissor Nacional (Sefin Nacional). "homologation" usa a
+ * Producao Restrita da Receita (notas sem valor fiscal).
  */
 function createFiscalProvider(school) {
   const fiscal = school?.fiscalConfig || {};
@@ -27,6 +28,8 @@ function createFiscalProvider(school) {
     }
     return new SimulatedFiscalProvider(school);
   }
+
+  if (provider === 'national') return new NationalFiscalProvider(school);
 
   throw new ApiError({
     message: 'A integração com este emissor ainda não está disponível. Use o ambiente de testes por enquanto.',

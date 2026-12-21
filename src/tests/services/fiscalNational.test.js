@@ -1,0 +1,251 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const zlib = require('zlib');
+const { execFileSync, spawnSync } = require('child_process');
+const forge = require('node-forge');
+
+const School = require('../../api/models/school.model');
+const { loadA1 } = require('../../api/gateways/fiscal/national/certificate');
+const { signElement } = require('../../api/gateways/fiscal/national/signer');
+const dpsXml = require('../../api/gateways/fiscal/national/dpsXml');
+const danfse = require('../../api/gateways/fiscal/national/danfse');
+const {
+  NationalFiscalProvider, cityCodeOf, competenceDate,
+} = require('../../api/gateways/fiscal/national/national.provider');
+
+const SCHEMAS = path.join(__dirname, '..', '..', '..', 'assets', 'nfse-nacional', 'schemas');
+const CNPJ = '11222333000181';
+
+// e-CNPJ de mentira (autoassinado), no formato ICP: CN = "RAZAO:CNPJ".
+function fakeCertificate() {
+  const keys = forge.pki.rsa.generateKeyPair(2048);
+  const cert = forge.pki.createCertificate();
+  cert.publicKey = keys.publicKey;
+  cert.serialNumber = '01';
+  cert.validity.notBefore = new Date(Date.now() - 86400000);
+  cert.validity.notAfter = new Date(Date.now() + 365 * 86400000);
+  const attrs = [{ name: 'commonName', value: `ESCOLA TESTE LTDA:${CNPJ}` }];
+  cert.setSubject(attrs);
+  cert.setIssuer(attrs);
+  cert.sign(keys.privateKey, forge.md.sha256.create());
+  const p12 = forge.pkcs12.toPkcs12Asn1(keys.privateKey, [cert], 'senha-teste', { algorithm: '3des' });
+  return forge.util.encode64(forge.asn1.toDer(p12).getBytes());
+}
+
+const pfxBase64 = fakeCertificate();
+const certificate = loadA1(pfxBase64, 'senha-teste');
+
+const school = {
+  _id: '692f112794dc86da887afbeb',
+  cnpj: CNPJ,
+  municipalRegistration: '12345',
+  fiscalConfig: {
+    environment: 'homologation',
+    provider: 'national',
+    issuer: { ibgeCityCode: '1505536' },
+    taxation: { taxRegime: 'simples_nacional', nationalTaxCode: '080101', issRate: 2 },
+    numbering: { series: '1', nextNumber: 10 },
+  },
+};
+
+const payload = {
+  series: '1',
+  competence: '2026-11',
+  taker: {
+    name: 'Maria & Oliveira <Mãe>',
+    cpf: '529.982.247-25',
+    email: 'maria@example.com',
+    phone: '(94) 99999-0000',
+    address: { street: 'Rua A', number: '10', neighborhood: 'Centro', city: 'Parauapebas', state: 'PA', zipCode: '68515-000' },
+  },
+  description: 'Prestação de serviços educacionais referente à mensalidade de novembro/2026 do(a) aluno(a) João, "5º ano".\nAno letivo 2026.',
+  amountCents: 85000,
+};
+
+const provider = (request, extra = {}) => new NationalFiscalProvider(
+  { ...school, ...extra },
+  { request, certificate, now: () => new Date('2026-12-21T15:00:00Z') },
+);
+
+function stubNumbering(t) {
+  let last = 0;
+  t.mock.method(School, 'updateOne', async (filter, update) => {
+    last = Math.max(last, Object.values(update.$max)[0]);
+    return {};
+  });
+  t.mock.method(School, 'findByIdAndUpdate', () => ({
+    lean: async () => { last += 1; return { fiscalConfig: { numbering: { dpsLast: { homologation: last } } } }; },
+  }));
+}
+
+function signedDps() {
+  const p = provider();
+  const dps = p.buildDps(payload, 10);
+  return p.signDps(dps, certificate);
+}
+
+const hasXmllint = spawnSync('xmllint', ['--version']).status === 0;
+
+/**
+ * O XSD oficial usa `^...$` em xs:pattern (a Sefin, em .NET, le como ancora).
+ * Em XML Schema eles sao literais no libxml2, entao a copia para o teste tira as ancoras.
+ */
+let schemaDir = null;
+function schemas() {
+  if (schemaDir) return schemaDir;
+  schemaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nfse-xsd-'));
+  fs.readdirSync(SCHEMAS).filter((f) => f.endsWith('.xsd')).forEach((f) => {
+    const xsd = fs.readFileSync(path.join(SCHEMAS, f), 'utf8').replace(/(<xs:pattern value=")\^([^"]*)\$(")/g, '$1$2$3');
+    fs.writeFileSync(path.join(schemaDir, f), xsd);
+  });
+  return schemaDir;
+}
+
+function validate(xml, schema) {
+  const file = path.join(os.tmpdir(), `nfse-${crypto.randomUUID()}.xml`);
+  fs.writeFileSync(file, xml);
+  try {
+    execFileSync('xmllint', ['--noout', '--schema', path.join(schemas(), schema), file], { stdio: 'pipe' });
+  } catch (error) {
+    throw new Error(String(error.stderr || error.message));
+  } finally {
+    fs.unlinkSync(file);
+  }
+}
+const hasLxml = spawnSync('python3', ['-c', 'import lxml']).status === 0;
+
+test('o Id da DPS segue o leiaute (45 caracteres)', () => {
+  const id = dpsXml.buildDpsId({ cityCode: '1505536', issuerDocument: CNPJ, series: 1, number: 10 });
+  assert.equal(id, `DPS15055362${CNPJ}00001000000000000010`);
+  assert.equal(id.length, 45);
+});
+
+test('o municipio do responsavel vira codigo IBGE e a competencia nunca fica no futuro', () => {
+  assert.equal(cityCodeOf('parauapebas', 'pa'), '1505536');
+  assert.equal(cityCodeOf('São Paulo', 'SP'), '3550308');
+  const now = new Date('2026-12-21T15:00:00Z');
+  assert.equal(competenceDate('2026-11', now), '2026-11-01');
+  assert.equal(competenceDate('2027-02', now), '2026-12-21');
+});
+
+test('a DPS assinada passa no XSD oficial', { skip: !hasXmllint && 'xmllint ausente' }, () => {
+  const { xml } = signedDps();
+  validate(xml, 'DPS_v1.01.xsd');
+  assert.match(xml, /<toma><CPF>52998224725<\/CPF><xNome>Maria &amp; Oliveira &lt;Mãe&gt;<\/xNome><end><endNac><cMun>1505536<\/cMun><CEP>68515000<\/CEP>/);
+  assert.match(xml, /<regTrib><opSimpNac>3<\/opSimpNac><regApTribSN>1<\/regApTribSN><regEspTrib>0<\/regEspTrib><\/regTrib>/);
+  assert.doesNotMatch(xml, /<pAliq>/); // Simples: aliquota vem do municipio
+});
+
+test('o pedido de cancelamento assinado passa no XSD oficial', { skip: !hasXmllint && 'xmllint ausente' }, () => {
+  const accessKey = '1'.repeat(50);
+  const { id, inf } = dpsXml.buildInfCancellation({
+    environment: 2, accessKey, authorDocument: CNPJ, reason: 'Valor da mensalidade lançado errado.', at: new Date(),
+  });
+  validate(dpsXml.wrapCancellation(signElement(inf, id, certificate)), 'pedRegEvento_v1.01.xsd');
+});
+
+test('a assinatura confere numa canonicalizacao independente (lxml, C14N exclusiva)', { skip: !hasLxml && 'lxml ausente' }, () => {
+  const { xml } = signedDps();
+  // Le o documento ja montado, canonicaliza infDPS e SignedInfo como um verificador faria.
+  const script = [
+    'import sys, base64, hashlib',
+    'from lxml import etree',
+    'doc = etree.fromstring(sys.stdin.buffer.read())',
+    "ns = {'n': 'http://www.sped.fazenda.gov.br/nfse', 'd': 'http://www.w3.org/2000/09/xmldsig#'}",
+    "inf = doc.find('n:infDPS', ns)",
+    "si = doc.find('d:Signature/d:SignedInfo', ns)",
+    "dig = base64.b64encode(hashlib.sha256(etree.tostring(inf, method='c14n', exclusive=True)).digest()).decode()",
+    "print(dig)",
+    "print(base64.b64encode(etree.tostring(si, method='c14n', exclusive=True)).decode())",
+    "print(doc.find('d:Signature/d:SignatureValue', ns).text)",
+    "print(si.find('d:Reference/d:DigestValue', ns).text)",
+  ].join('\n');
+  const out = execFileSync('python3', ['-I', '-c', script], { input: xml.replace(/^<\?xml[^>]*\?>/, '') }).toString().trim().split('\n');
+  const [digest, signedInfoB64, signatureValue, declaredDigest] = out;
+  assert.equal(digest, declaredDigest, 'digest da infDPS');
+  const ok = crypto.verify('RSA-SHA256', Buffer.from(signedInfoB64, 'base64'), certificate.certificatePem, Buffer.from(signatureValue, 'base64'));
+  assert.ok(ok, 'assinatura RSA do SignedInfo');
+});
+
+const nfseXml = (key) => `<?xml version="1.0" encoding="UTF-8"?><NFSe xmlns="http://www.sped.fazenda.gov.br/nfse" versao="1.01"><infNFSe Id="NFS${key}"><xLocEmi>Parauapebas</xLocEmi><nNFSe>27</nNFSe><dhProc>2026-12-21T12:00:05-03:00</dhProc><emit><CNPJ>${CNPJ}</CNPJ><IM>12345</IM><xNome>ESCOLA TESTE LTDA</xNome><enderNac><xLgr>Rua B</xLgr><nro>1</nro><xBairro>Centro</xBairro><cMun>1505536</cMun><UF>PA</UF><CEP>68515000</CEP></enderNac></emit><valores><vBC>850.00</vBC><pAliqAplic>2.00</pAliqAplic><vISSQN>17.00</vISSQN><vLiq>850.00</vLiq></valores><DPS><infDPS Id="DPSx"><tpAmb>2</tpAmb><dhEmi>2026-12-21T11:59:00-03:00</dhEmi><serie>1</serie><nDPS>10</nDPS><dCompet>2026-11-01</dCompet><toma><CPF>52998224725</CPF><xNome>Maria</xNome></toma><serv><locPrest><cLocPrestacao>1505536</cLocPrestacao></locPrest><cServ><cTribNac>080101</cTribNac><xDescServ>Mensalidade novembro</xDescServ></cServ></serv><valores><vServPrest><vServ>850.00</vServ></vServPrest></valores></infDPS></DPS></infNFSe></NFSe>`;
+const KEY = '15055362112223330001810000000000002712345678901234'.slice(0, 50);
+const gz = (text) => zlib.gzipSync(Buffer.from(text)).toString('base64');
+
+test('emissao aceita: guarda chave, numero e XML', async (t) => {
+  stubNumbering(t);
+  const calls = [];
+  const request = async (method, url, json) => {
+    calls.push([method, url]);
+    assert.equal(method, 'POST');
+    assert.match(url, /producaorestrita.*\/SefinNacional\/nfse$/);
+    const sent = zlib.gunzipSync(Buffer.from(json.dpsXmlGZipB64, 'base64')).toString();
+    assert.match(sent, /<nDPS>10<\/nDPS>/); // comeca no "proximo numero" configurado
+    return { status: 201, body: JSON.stringify({ chaveAcesso: KEY, nfseXmlGZipB64: gz(nfseXml(KEY)) }) };
+  };
+  let prepared;
+  const result = await provider(request).issue(payload, { onPrepared: async (id) => { prepared = id; } });
+  assert.equal(result.status, 'issued');
+  assert.equal(result.accessKey, KEY);
+  assert.equal(result.number, '27');
+  assert.equal(result.dpsId, prepared);
+  assert.equal(calls.length, 1);
+});
+
+test('emissao recusada: devolve o codigo e a descricao da Receita', async (t) => {
+  stubNumbering(t);
+  const request = async () => ({ status: 400, body: JSON.stringify({ erros: [{ codigo: 'E0037', descricao: 'Município sem convênio.' }] }) });
+  const result = await provider(request).issue(payload);
+  assert.equal(result.status, 'rejected');
+  assert.equal(result.rejection.code, 'E0037');
+  assert.match(result.rejection.message, /convênio/);
+});
+
+test('sem resposta: fica processando e o reenvio recupera pela DPS sem emitir de novo', async (t) => {
+  stubNumbering(t);
+  const first = await provider(async () => { throw Object.assign(new Error('timeout'), { code: 'FISCAL_TIMEOUT' }); }).issue(payload);
+  assert.equal(first.status, 'processing');
+  assert.ok(first.dpsId);
+
+  const methods = [];
+  const request = async (method, url) => {
+    methods.push(method);
+    if (url.endsWith(`/dps/${first.dpsId}`)) return { status: 200, body: JSON.stringify({ chaveAcesso: KEY }) };
+    if (url.endsWith(`/nfse/${KEY}`)) return { status: 200, body: JSON.stringify({ chaveAcesso: KEY, nfseXmlGZipB64: gz(nfseXml(KEY)) }) };
+    throw new Error(`chamada inesperada ${method} ${url}`);
+  };
+  const second = await provider(request).issue(payload, { previousDpsId: first.dpsId });
+  assert.equal(second.status, 'issued');
+  assert.deepEqual(methods, ['GET', 'GET']); // nada de POST
+});
+
+test('certificado de outro CNPJ e recusado antes de qualquer envio', async () => {
+  const result = await provider(async () => { throw new Error('nao deveria chamar'); }, { cnpj: '45588698000146' }).issue(payload);
+  assert.equal(result.status, 'rejected');
+  assert.equal(result.rejection.code, 'FISCAL_CERTIFICATE_CNPJ_MISMATCH');
+});
+
+test('cancelamento: registra o evento 101101', async () => {
+  const request = async (method, url, json) => {
+    if (method === 'GET') return { status: 404, body: '' };
+    assert.match(url, new RegExp(`/nfse/${KEY}/eventos$`));
+    const sent = zlib.gunzipSync(Buffer.from(json.pedidoRegistroEventoXmlGZipB64, 'base64')).toString();
+    assert.match(sent, /<e101101><xDesc>Cancelamento de NFS-e<\/xDesc><cMotivo>1<\/cMotivo>/);
+    const evento = '<evento><infEvento><dhProc>2026-12-21T12:10:00-03:00</dhProc></infEvento></evento>';
+    return { status: 201, body: JSON.stringify({ eventos: [{ arquivoXml: Buffer.from(gz(evento)).toString('base64') }] }) };
+  };
+  const result = await provider(request).cancel({ accessKey: KEY }, 'Mensalidade lançada em duplicidade.', { reasonCode: 1 });
+  assert.equal(result.status, 'canceled');
+});
+
+test('o PDF (DANFSe) sai da nota autorizada, com tarja de teste na homologacao', async () => {
+  const pdf = await danfse.render(nfseXml(KEY));
+  assert.equal(pdf.subarray(0, 4).toString(), '%PDF');
+  const data = danfse.extract(nfseXml(KEY));
+  assert.equal(data.number, '27');
+  assert.equal(data.environment, 2);
+  assert.equal(data.issuer.city, 'Parauapebas / PA');
+});

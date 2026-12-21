@@ -1,0 +1,268 @@
+const School = require('../../../models/school.model');
+const secretBox = require('../../../utils/secretBox.util');
+const { loadA1 } = require('./certificate');
+const { signElement } = require('./signer');
+const xml = require('./dpsXml');
+const { SefinClient } = require('./sefinClient');
+const municipalities = require('./municipios-ibge.json');
+
+const APP_VERSION = 'AcademyHub 1.0';
+const digits = (value) => String(value || '').replace(/\D/g, '');
+
+const normalize = (value) => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .replace(/[^a-zA-Z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+
+// Indice "cidade|uf" -> codigo IBGE, montado uma vez.
+let cityIndex = null;
+function cityCodeOf(city, state) {
+  if (!cityIndex) {
+    cityIndex = new Map();
+    Object.entries(municipalities).forEach(([code, [name, uf]]) => cityIndex.set(`${normalize(name)}|${uf.toLowerCase()}`, code));
+  }
+  return cityIndex.get(`${normalize(city)}|${String(state || '').trim().toLowerCase()}`) || null;
+}
+
+/** Regime tributario da configuracao -> grupo regTrib da DPS. */
+function regimeOf(taxRegime) {
+  if (taxRegime === 'mei') return { opSimpNac: 2, regEspTrib: 0 };
+  if (taxRegime === 'simples_nacional') return { opSimpNac: 3, regApTribSN: 1, regEspTrib: 0 };
+  return { opSimpNac: 1, regEspTrib: 0 };
+}
+
+/** Hoje (AAAA-MM-DD) no horario de Brasilia. */
+const todayBrasilia = (now = new Date()) => xml.brasiliaDateTime(now).slice(0, 10);
+
+/**
+ * Data de competencia: primeiro dia do mes da cobranca. Nunca depois da
+ * emissao (a Receita recusa com E0015), entao mensalidade adiantada usa hoje.
+ */
+function competenceDate(competence, now = new Date()) {
+  const today = todayBrasilia(now);
+  const candidate = /^\d{4}-\d{2}$/.test(String(competence)) ? `${competence}-01` : today;
+  return candidate > today ? today : candidate;
+}
+
+/**
+ * Emissor Nacional da NFS-e (Sefin Nacional). Monta a DPS, assina com o
+ * certificado A1 guardado (cifrado) no cadastro da escola e envia por mTLS.
+ *
+ * Mesmo contrato do emissor de testes (ver fiscalProvider.factory.js), com
+ * duas diferencas: grava o Id da DPS antes de enviar (onPrepared) e, se a
+ * resposta se perder, recupera a nota pelo Id em vez de emitir de novo.
+ */
+class NationalFiscalProvider {
+  constructor(school, options = {}) {
+    this.school = school;
+    this.name = 'national';
+    this.environment = school?.fiscalConfig?.environment === 'production' ? 'production' : 'homologation';
+    this.tpAmb = this.environment === 'production' ? 1 : 2;
+    this.options = options; // { request, now } para testes
+  }
+
+  async loadCertificate() {
+    if (this.options.certificate) return this.options.certificate;
+    const stored = await School.findById(this.school._id)
+      .select('+fiscalConfig.certificate.encryptedPfx +fiscalConfig.certificate.encryptedPassword')
+      .lean();
+    const sealed = stored?.fiscalConfig?.certificate;
+    if (!sealed?.encryptedPfx || !sealed?.encryptedPassword) {
+      throw Object.assign(new Error('A escola ainda não enviou o certificado digital (.pfx).'), { code: 'FISCAL_CERTIFICATE_MISSING' });
+    }
+    const certificate = loadA1(secretBox.open(sealed.encryptedPfx), secretBox.open(sealed.encryptedPassword));
+    if (certificate.validUntil <= new Date()) {
+      throw Object.assign(new Error('O certificado digital da escola está vencido.'), { code: 'FISCAL_CERTIFICATE_EXPIRED' });
+    }
+    return certificate;
+  }
+
+  client(certificate) {
+    return new SefinClient(certificate, this.environment, { request: this.options.request });
+  }
+
+  now() {
+    return this.options.now ? this.options.now() : new Date();
+  }
+
+  /** Proximo numero de DPS (contador atomico por ambiente, a partir do "proximo numero" configurado). */
+  async nextDpsNumber() {
+    const path = `fiscalConfig.numbering.dpsLast.${this.environment}`;
+    const start = Number(this.school.fiscalConfig?.numbering?.nextNumber) || 1;
+    await School.updateOne({ _id: this.school._id }, { $max: { [path]: start - 1 } });
+    const updated = await School.findByIdAndUpdate(this.school._id, { $inc: { [path]: 1 } }, { new: true, projection: { [path]: 1 } }).lean();
+    return updated.fiscalConfig.numbering.dpsLast[this.environment];
+  }
+
+  /** Dados da DPS a partir do que o servico de notas manda. */
+  buildDps(payload, number) {
+    const school = this.school;
+    const fiscal = school.fiscalConfig || {};
+    const cityCode = digits(fiscal.issuer?.ibgeCityCode);
+    const takerAddress = payload.taker?.address || {};
+    const takerCity = takerAddress.ibgeCityCode || cityCodeOf(takerAddress.city, takerAddress.state);
+    const regime = regimeOf(fiscal.taxation?.taxRegime);
+    const issRate = Number(fiscal.taxation?.issRate);
+
+    return {
+      environment: this.tpAmb,
+      issuedAt: new Date(this.now().getTime() - 60 * 1000), // margem: a Receita recusa horario no futuro (E0008)
+      appVersion: APP_VERSION,
+      series: Number(payload.series || fiscal.numbering?.series || 1),
+      number,
+      competenceDate: competenceDate(payload.competence, this.now()),
+      issuer: {
+        document: school.cnpj,
+        cityCode,
+        municipalRegistration: digits(school.municipalRegistration) || undefined,
+        regime,
+      },
+      taker: payload.taker && {
+        document: payload.taker.cpf,
+        name: payload.taker.name,
+        // Endereco so vai quando o municipio e identificado (o grupo exige o codigo IBGE).
+        address: takerCity && takerAddress.street && takerAddress.neighborhood && digits(takerAddress.zipCode).length === 8
+          ? { ...takerAddress, cityCode: takerCity }
+          : undefined,
+        phone: payload.taker.phone,
+        email: payload.taker.email || undefined,
+      },
+      service: {
+        placeCityCode: cityCode,
+        nationalTaxCode: digits(fiscal.taxation?.nationalTaxCode),
+        municipalTaxCode: digits(fiscal.taxation?.municipalTaxCode) || undefined,
+        nbsCode: digits(fiscal.taxation?.nbsCode) || undefined,
+        description: payload.description,
+      },
+      values: {
+        amountCents: payload.amountCents,
+        issTaxation: 1,
+        issRetention: fiscal.taxation?.issWithheld ? 2 : 1,
+        // No Simples a aliquota vem da parametrizacao do municipio; fora dele, a configurada.
+        issRate: regime.opSimpNac === 1 && Number.isFinite(issRate) && issRate > 0 ? issRate.toFixed(2) : undefined,
+        pisCofins: regime.opSimpNac !== 1 ? { cst: '99', retention: 0 } : undefined,
+      },
+    };
+  }
+
+  /** Monta e assina a DPS. Nao envia nada. */
+  signDps(dps, certificate) {
+    const { id, infDps } = xml.buildInfDps(dps);
+    return { id, xml: xml.wrapDps(signElement(infDps, id, certificate)) };
+  }
+
+  static readIssued(accessKey, nfseXml) {
+    return {
+      status: 'issued',
+      externalId: accessKey,
+      accessKey,
+      number: xml.readTag(nfseXml, 'nNFSe') || accessKey,
+      verificationCode: accessKey,
+      issuedAt: new Date(xml.readTag(nfseXml, 'dhProc') || Date.now()),
+      xml: nfseXml,
+    };
+  }
+
+  /**
+   * @param payload dados da nota (servico de notas)
+   * @param hooks.previousDpsId Id de uma DPS ja enviada sem resposta (reaproveita)
+   * @param hooks.onPrepared(dpsId) grava o Id antes do envio
+   */
+  async issue(payload, hooks = {}) {
+    const certificate = await this.loadCertificate();
+    if (certificate.taxId && digits(certificate.taxId) !== digits(this.school.cnpj)) {
+      return { status: 'rejected', rejection: { code: 'FISCAL_CERTIFICATE_CNPJ_MISMATCH', message: 'O certificado é de outro CNPJ.' } };
+    }
+    const client = this.client(certificate);
+    try {
+      // Envio anterior sem resposta: se a DPS ja virou nota, so recupera.
+      if (hooks.previousDpsId) {
+        const key = await client.accessKeyByDps(hooks.previousDpsId);
+        if (key) {
+          const found = await client.getNfse(key);
+          return { ...NationalFiscalProvider.readIssued(found.accessKey, found.xml), dpsId: hooks.previousDpsId };
+        }
+      }
+
+      const dps = this.buildDps(payload, await this.nextDpsNumber());
+      const signed = this.signDps(dps, certificate);
+      if (hooks.onPrepared) await hooks.onPrepared(signed.id);
+
+      let result;
+      try {
+        result = await client.issue(signed.xml);
+      } catch (error) {
+        // Sem resposta: a nota pode ter sido gerada. Fica "processando" e o reenvio confere pelo Id.
+        return {
+          status: 'processing',
+          dpsId: signed.id,
+          rejection: { code: error.code || 'FISCAL_NO_RESPONSE', message: error.message || 'A Receita não respondeu.' },
+        };
+      }
+      if (!result.ok) {
+        const first = result.errors[0] || {};
+        const message = result.errors.map((item) => [item.code, item.message].filter(Boolean).join(': ')).join(' | ')
+          || `A Receita recusou a nota (HTTP ${result.status}).`;
+        return { status: 'rejected', dpsId: signed.id, rejection: { code: first.code || `HTTP_${result.status}`, message } };
+      }
+      return { ...NationalFiscalProvider.readIssued(result.accessKey, result.xml), dpsId: signed.id };
+    } finally {
+      client.close();
+    }
+  }
+
+  /** Evento de cancelamento (101101). Idempotente: se ja houver, devolve o existente. */
+  async cancel(document, reason, { reasonCode = 9 } = {}) {
+    const accessKey = document.accessKey || document.externalId;
+    if (!/^\d{50}$/.test(String(accessKey || ''))) {
+      return { status: 'rejected', rejection: { code: 'FISCAL_ACCESS_KEY_MISSING', message: 'Nota sem chave de acesso do Emissor Nacional.' } };
+    }
+    const certificate = await this.loadCertificate();
+    const client = this.client(certificate);
+    try {
+      const existing = await client.getEvent(accessKey, xml.EVENT_CODES.cancellation);
+      if (existing) return { status: 'canceled', canceledAt: new Date(xml.readTag(existing, 'dhProc') || Date.now()), xml: existing };
+
+      const { id, inf } = xml.buildInfCancellation({
+        environment: this.tpAmb,
+        accessKey,
+        authorDocument: this.school.cnpj,
+        reasonCode,
+        reason,
+        at: new Date(this.now().getTime() - 60 * 1000),
+        appVersion: APP_VERSION,
+      });
+      const signed = xml.wrapCancellation(signElement(inf, id, certificate));
+      const result = await client.registerEvent(accessKey, signed);
+      if (!result.ok) {
+        const message = result.errors.map((item) => [item.code, item.message].filter(Boolean).join(': ')).join(' | ')
+          || `A Receita recusou o cancelamento (HTTP ${result.status}).`;
+        return { status: 'rejected', rejection: { code: result.errors[0]?.code || `HTTP_${result.status}`, message } };
+      }
+      return { status: 'canceled', canceledAt: new Date(xml.readTag(result.xml, 'dhProc') || Date.now()), xml: result.xml };
+    } finally {
+      client.close();
+    }
+  }
+
+  /**
+   * Teste de conexao (somente leitura): abre o certificado, fala com o ADN por
+   * mTLS e pergunta se o municipio aceita emissao neste ambiente.
+   */
+  async checkConnection() {
+    const certificate = await this.loadCertificate();
+    const client = this.client(certificate);
+    try {
+      const cityCode = digits(this.school.fiscalConfig?.issuer?.ibgeCityCode);
+      const agreement = cityCode ? await client.cityAgreement(cityCode) : null;
+      return {
+        environment: this.environment,
+        certificate: { subject: certificate.subject, taxId: certificate.taxId, validUntil: certificate.validUntil },
+        cityCode: cityCode || null,
+        cityAgreement: agreement,
+      };
+    } finally {
+      client.close();
+    }
+  }
+}
+
+module.exports = { NationalFiscalProvider, cityCodeOf, regimeOf, competenceDate };
