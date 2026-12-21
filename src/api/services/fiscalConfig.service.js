@@ -1,4 +1,5 @@
-const forge = require('node-forge');
+const { loadA1 } = require('../gateways/fiscal/national/certificate');
+const { NationalFiscalProvider } = require('../gateways/fiscal/national/national.provider');
 
 const School = require('../models/school.model');
 const { ApiError } = require('../utils/apiError');
@@ -41,6 +42,8 @@ function presentConfig(school) {
       taxRegime: fiscal.taxation?.taxRegime || null,
       serviceListItem: fiscal.taxation?.serviceListItem || null,
       nationalTaxCode: fiscal.taxation?.nationalTaxCode || null,
+      municipalTaxCode: fiscal.taxation?.municipalTaxCode || null,
+      nbsCode: fiscal.taxation?.nbsCode || null,
       cnae: fiscal.taxation?.cnae || null,
       issRate: Number.isFinite(fiscal.taxation?.issRate) ? fiscal.taxation.issRate : null,
       issWithheld: Boolean(fiscal.taxation?.issWithheld),
@@ -118,7 +121,17 @@ function buildUpdate(payload = {}) {
     put('taxation.taxRegime', taxation.taxRegime);
   }
   put('taxation.serviceListItem', pickString(taxation.serviceListItem, 'taxation.serviceListItem', 10));
-  put('taxation.nationalTaxCode', pickString(taxation.nationalTaxCode, 'taxation.nationalTaxCode', 20));
+  const nationalTaxCode = pickString(taxation.nationalTaxCode, 'taxation.nationalTaxCode', 20);
+  if (nationalTaxCode && !/^\d{6}$/.test(nationalTaxCode.replace(/\D/g, ''))) {
+    throw invalid('Código de tributação nacional deve ter 6 dígitos (ex.: 080101).', 'taxation.nationalTaxCode');
+  }
+  put('taxation.nationalTaxCode', nationalTaxCode && nationalTaxCode.replace(/\D/g, ''));
+  put('taxation.municipalTaxCode', pickString(taxation.municipalTaxCode, 'taxation.municipalTaxCode', 20));
+  const nbsCode = pickString(taxation.nbsCode, 'taxation.nbsCode', 12);
+  if (nbsCode && !/^\d{9}$/.test(nbsCode.replace(/\D/g, ''))) {
+    throw invalid('Código NBS deve ter 9 dígitos.', 'taxation.nbsCode');
+  }
+  put('taxation.nbsCode', nbsCode && nbsCode.replace(/\D/g, ''));
   put('taxation.cnae', pickString(taxation.cnae, 'taxation.cnae', 12));
   if (taxation.issRate !== undefined) {
     if (taxation.issRate === null) put('taxation.issRate', null);
@@ -200,31 +213,39 @@ function mergeDotted(base, set) {
 
 /** Le o PFX (e-CNPJ A1) e devolve os dados do certificado. */
 function inspectPfx(pfxBase64, password) {
-  let p12;
+  let certificate;
   try {
-    const der = forge.util.decode64(String(pfxBase64 || '').replace(/^data:.*;base64,/, ''));
-    p12 = forge.pkcs12.pkcs12FromAsn1(forge.asn1.fromDer(der), String(password || ''));
+    certificate = loadA1(pfxBase64, password);
   } catch (error) {
+    const noKey = /chave privada/.test(error.message);
     throw new ApiError({
-      message: 'Não foi possível abrir o certificado. Confira o arquivo .pfx e a senha.',
-      code: 'FISCAL_CERTIFICATE_UNREADABLE',
+      message: noKey ? 'O arquivo não contém certificado com chave privada.' : 'Não foi possível abrir o certificado. Confira o arquivo .pfx e a senha.',
+      code: noKey ? 'FISCAL_CERTIFICATE_NO_KEY' : 'FISCAL_CERTIFICATE_UNREADABLE',
       status: 400,
     });
   }
-  const certBags = p12.getBags({ bagType: forge.pki.oids.certBag })[forge.pki.oids.certBag] || [];
-  const keyBags = p12.getBags({ bagType: forge.pki.oids.pkcs8ShroudedKeyBag })[forge.pki.oids.pkcs8ShroudedKeyBag] || [];
-  const certificate = certBags.map((bag) => bag.cert).find(Boolean);
-  if (!certificate || keyBags.length === 0) {
-    throw new ApiError({ message: 'O arquivo não contém certificado com chave privada.', code: 'FISCAL_CERTIFICATE_NO_KEY', status: 400 });
-  }
-  const commonName = certificate.subject.getField('CN')?.value || '';
-  const taxIdMatch = commonName.match(/:(\d{14})$/);
   return {
-    subject: commonName,
-    taxId: taxIdMatch ? taxIdMatch[1] : null,
-    validFrom: certificate.validity.notBefore,
-    validUntil: certificate.validity.notAfter,
+    subject: certificate.subject,
+    taxId: certificate.taxId,
+    validFrom: certificate.validFrom,
+    validUntil: certificate.validUntil,
   };
+}
+
+/**
+ * Teste de conexao com o Emissor Nacional (somente leitura): abre o
+ * certificado guardado, conecta por mTLS e pergunta se o municipio aceita
+ * emissao no ambiente escolhido.
+ */
+async function checkConnection(schoolId) {
+  const school = await loadSchool(schoolId);
+  const provider = new NationalFiscalProvider(school);
+  try {
+    return { ok: true, ...(await provider.checkConnection()) };
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    return { ok: false, environment: provider.environment, error: { code: error.code || 'FISCAL_CONNECTION_FAILED', message: error.message } };
+  }
 }
 
 async function uploadCertificate(schoolId, { pfxBase64, password } = {}, actorId) {
@@ -268,6 +289,7 @@ async function removeCertificate(schoolId) {
 }
 
 module.exports = {
+  checkConnection,
   getConfig,
   updateConfig,
   uploadCertificate,

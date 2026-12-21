@@ -65,6 +65,9 @@ const fiscalDocumentSchema = new Schema(
     environment: { type: String, enum: ['homologation', 'production'], required: true },
     provider: { type: String, enum: ['simulated', 'national', 'municipal'], required: true },
     externalId: { type: String },
+    // Emissor Nacional: Id da DPS enviada e chave de acesso (50 digitos) da nota.
+    dpsId: { type: String },
+    accessKey: { type: String, index: true },
 
     number: { type: String },
     series: { type: String },

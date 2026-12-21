@@ -3,11 +3,36 @@
 Nesta etapa a escola emite a nota **quando o responsável pede**, pela ficha do
 aluno. Nada é emitido automaticamente.
 
-A integração com a prefeitura ainda não existe. Até o contador da escola
-confirmar o emissor (Emissor Nacional ou sistema da prefeitura), as notas saem
-pelo **emissor de testes** (`provider: simulated`): numeração `SIM-000001`,
-XML marcado como "Documento de teste sem valor fiscal". O emissor de testes é
-recusado no ambiente de produção.
+Emissores (`provider`):
+
+- `simulated`: emissor de testes interno, sem envio à Receita. Numeração
+  `SIM-000001`, XML marcado como "Documento de teste sem valor fiscal". Recusado
+  em produção.
+- `national`: **Emissor Nacional da NFS-e** (Sefin Nacional), usado por
+  Parauapebas desde 22/12/2025. A DPS (leiaute 1.01) é montada e assinada no
+  servidor com o certificado A1 guardado cifrado no cadastro da escola, e
+  enviada por mTLS. `environment: homologation` = Produção Restrita da Receita
+  (notas sem valor fiscal); `production` = notas reais.
+
+### Emissor Nacional: como funciona
+
+- Numeração da DPS: série `numbering.series` (1 a 49999) e contador atômico por
+  ambiente, começando em `numbering.nextNumber`. O número da NFS-e é dado pela
+  Receita e fica em `number`; a chave de acesso (50 dígitos) em `accessKey`.
+- O Id da DPS é gravado antes do envio (`dpsId`). Se a Receita não responder, a
+  nota fica `processing`; `POST /documents/:id/retry` confere pelo Id e recupera
+  a nota, sem emitir em dobro.
+- Recusa: `rejection.code` traz o código da Receita (ex.: `E0037`).
+- Cancelamento: evento 101101 (`reasonCode` 1 erro na emissão, 2 serviço não
+  prestado, 9 outros; padrão 9).
+- Simples Nacional: `opSimpNac 3`, sem `pAliq` (a alíquota vem da parametrização
+  do município) e PIS/COFINS CST 99. Fora do Simples, `pAliq` = `taxation.issRate`.
+- Para emitir na Produção Restrita o checklist exige: razão social e CNPJ,
+  endereço com código IBGE, regime tributário, código de tributação nacional
+  (6 dígitos; ensino regular = `080101`) e certificado válido.
+- XSDs oficiais em `assets/nfse-nacional/schemas`; o teste valida a DPS e o
+  pedido de cancelamento neles e confere a assinatura com uma canonicalização
+  independente.
 
 Todas as rotas exigem o token de um usuário da escola (`verifyToken`).
 
@@ -89,7 +114,30 @@ arquivo e a senha cifrados. Erros: `FISCAL_CERTIFICATE_UNREADABLE`,
 
 ### `DELETE /api/fiscal/config/certificate` (Admin/Coordenador)
 
+### `POST /api/fiscal/config/check-connection` (Admin/Coordenador)
+
+Somente leitura: abre o certificado guardado, conecta ao ADN por mTLS e
+pergunta se o município aceita emissão no ambiente configurado.
+
+```json
+{ "ok": true, "environment": "homologation", "certificate": { "subject": "...", "taxId": "...", "validUntil": "..." },
+  "cityCode": "1505536", "cityAgreement": true }
+```
+
+`cityAgreement`: `true`, `false` (sem convênio neste ambiente: a emissão seria
+recusada com E0037) ou `null` (não foi possível apurar). Com falha de conexão
+ou de certificado: `{ "ok": false, "error": { "code", "message" } }`.
+
+Campos novos em `taxation`: `municipalTaxCode` (opcional) e `nbsCode`
+(9 dígitos, opcional).
+
 ## Notas (ficha do aluno > Financeiro e Notas Fiscais)
+
+### `GET /api/fiscal/documents/:id/pdf`
+
+DANFSe em PDF, montado a partir do XML autorizado (a API de PDF da Receita está
+suspensa). Só para notas do Emissor Nacional emitidas ou canceladas. Notas da
+Produção Restrita saem com a tarja "SEM VALOR FISCAL".
 
 ### `POST /api/fiscal/documents/preview`
 

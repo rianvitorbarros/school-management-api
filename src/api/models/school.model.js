@@ -154,6 +154,8 @@ const SchoolSchema = new mongoose.Schema(
         },
         serviceListItem: { type: String, trim: true }, // LC 116, ex.: 8.01
         nationalTaxCode: { type: String, trim: true },
+        municipalTaxCode: { type: String, trim: true },
+        nbsCode: { type: String, trim: true },
         cnae: { type: String, trim: true },
         issRate: { type: Number, min: 0, max: 5 }, // percentual
         issWithheld: { type: Boolean, default: false },
@@ -177,6 +179,11 @@ const SchoolSchema = new mongoose.Schema(
         nextNumber: { type: Number, min: 1 },
         // Contador das notas do ambiente de testes interno (provider simulated).
         simulatedLast: { type: Number, default: 0 },
+        // Ultimo numero de DPS usado no Emissor Nacional, por ambiente.
+        dpsLast: {
+          homologation: { type: Number, default: 0 },
+          production: { type: Number, default: 0 },
+        },
       },
       certificate: {
         // PFX e senha cifrados (AES-256-GCM) com FISCAL_SECRET_KEY.
