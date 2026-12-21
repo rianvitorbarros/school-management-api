@@ -1,5 +1,6 @@
 const { loadA1 } = require('../gateways/fiscal/national/certificate');
 const { NationalFiscalProvider } = require('../gateways/fiscal/national/national.provider');
+const { schoolCityCode } = require('../gateways/fiscal/national/ibge');
 
 const School = require('../models/school.model');
 const { ApiError } = require('../utils/apiError');
@@ -33,7 +34,8 @@ function presentConfig(school) {
       cnpj: school.cnpj || null,
       municipalRegistration: school.municipalRegistration || null,
       address: school.address || null,
-      ibgeCityCode: fiscal.issuer?.ibgeCityCode || null,
+      ibgeCityCode: schoolCityCode(school) || null,
+      ibgeCityCodeDerived: !fiscal.issuer?.ibgeCityCode && Boolean(schoolCityCode(school)),
       addressComplement: fiscal.issuer?.addressComplement || null,
     },
     environment: fiscal.environment || 'homologation',

@@ -4,23 +4,10 @@ const { loadA1 } = require('./certificate');
 const { signElement } = require('./signer');
 const xml = require('./dpsXml');
 const { SefinClient } = require('./sefinClient');
-const municipalities = require('./municipios-ibge.json');
+const { cityCodeOf, schoolCityCode } = require('./ibge');
 
 const APP_VERSION = 'AcademyHub 1.0';
 const digits = (value) => String(value || '').replace(/\D/g, '');
-
-const normalize = (value) => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-  .replace(/[^a-zA-Z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
-
-// Indice "cidade|uf" -> codigo IBGE, montado uma vez.
-let cityIndex = null;
-function cityCodeOf(city, state) {
-  if (!cityIndex) {
-    cityIndex = new Map();
-    Object.entries(municipalities).forEach(([code, [name, uf]]) => cityIndex.set(`${normalize(name)}|${uf.toLowerCase()}`, code));
-  }
-  return cityIndex.get(`${normalize(city)}|${String(state || '').trim().toLowerCase()}`) || null;
-}
 
 /** Regime tributario da configuracao -> grupo regTrib da DPS. */
 function regimeOf(taxRegime) {
@@ -96,7 +83,7 @@ class NationalFiscalProvider {
   buildDps(payload, number) {
     const school = this.school;
     const fiscal = school.fiscalConfig || {};
-    const cityCode = digits(fiscal.issuer?.ibgeCityCode);
+    const cityCode = schoolCityCode(school);
     const takerAddress = payload.taker?.address || {};
     const takerCity = takerAddress.ibgeCityCode || cityCodeOf(takerAddress.city, takerAddress.state);
     const regime = regimeOf(fiscal.taxation?.taxRegime);
@@ -321,7 +308,7 @@ class NationalFiscalProvider {
     const certificate = await this.loadCertificate();
     const client = this.client(certificate);
     try {
-      const cityCode = digits(this.school.fiscalConfig?.issuer?.ibgeCityCode);
+      const cityCode = schoolCityCode(this.school);
       const agreement = cityCode ? await client.cityAgreement(cityCode) : null;
       return {
         environment: this.environment,
