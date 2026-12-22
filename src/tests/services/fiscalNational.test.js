@@ -135,6 +135,15 @@ test('o municipio do responsavel vira codigo IBGE e a competencia nunca fica no 
   assert.equal(competenceDate('2027-02', now), '2026-12-21');
 });
 
+test('o endereço do tomador vindo do banco (subdocumento Mongoose) sai completo', { skip: !hasXmllint && 'xmllint ausente' }, () => {
+  const FiscalDocument = require('../../api/models/fiscalDocument.model');
+  const stored = new FiscalDocument({ taker: { name: 'Maria', cpf: '52998224725', address: payload.taker.address } });
+  const p = provider();
+  const { xml } = p.signDps(p.buildDps({ ...payload, taker: stored.taker }, 10), certificate);
+  validate(xml, 'DPS_v1.02.xsd');
+  assert.match(xml, /<endNac><cMun>1505536<\/cMun><CEP>68515000<\/CEP><\/endNac><xLgr>Rua A<\/xLgr><nro>10<\/nro><xBairro>Centro<\/xBairro>/);
+});
+
 test('a DPS assinada passa no XSD oficial (homologação: leiaute 1.02 da NT 009)', { skip: !hasXmllint && 'xmllint ausente' }, () => {
   const { xml } = signedDps();
   validate(xml, 'DPS_v1.02.xsd');

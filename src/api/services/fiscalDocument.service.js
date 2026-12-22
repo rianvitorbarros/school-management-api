@@ -556,12 +556,14 @@ async function sendToProvider(document, school, actorId) {
   document.events.push({ type: 'sent_to_provider', actor: actorId });
   let result;
   try {
+    // Objetos simples: subdocumento do Mongoose espalhado ({ ...sub }) perde os campos.
+    const plain = (value) => (value && typeof value.toObject === 'function' ? value.toObject() : value);
     result = await provider.issue({
       series: document.series,
       competence: document.competence,
-      issuer: document.issuer,
-      taker: document.taker,
-      service: document.service,
+      issuer: plain(document.issuer),
+      taker: plain(document.taker),
+      service: plain(document.service),
       description: document.description,
       amountCents: document.amountCents,
     }, {
