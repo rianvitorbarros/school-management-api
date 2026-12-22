@@ -354,3 +354,31 @@ test('API: só administração e coordenação registram, dão baixa e estornam;
     if (previousSecret === undefined) delete process.env.JWT_SECRET; else process.env.JWT_SECRET = previousSecret;
   }
 });
+
+test('billing-context diz se o próximo ano vem de rematrícula aprovada ou de matrícula', async () => {
+  const Enrollment = require('../../api/models/enrollment.model');
+  const Adhesion = require('../../api/models/earlyPaymentAdhesion.model');
+  const Request = require('../../api/models/reEnrollmentRequest.model');
+  const originals = [[Enrollment, 'findOne'], [Request, 'findOne'], [Adhesion, 'find']]
+    .map(([model, key]) => [model, key, model[key]]);
+  let approved = { monthlyFeeSnapshotCents: 60000, targetGradeName: '4º Ano' };
+  let nextEnrollment = null;
+  Enrollment.findOne = ({ academicYear }) => query(academicYear === NEXT ? nextEnrollment : { agreedFee: 560 });
+  Request.findOne = () => query(approved);
+  Adhesion.find = () => query([]);
+  try {
+    const withRequest = await competenceService.billingContext(SCHOOL, STUDENT);
+    assert.equal(withRequest.years[1].reEnrollmentApproved, true);
+    assert.equal(withRequest.years[1].valueCents, 60000);
+
+    approved = null;
+    nextEnrollment = { agreedFee: 610, class: { name: '4º Ano A', grade: '4º Ano' } };
+    const withEnrollment = await competenceService.billingContext(SCHOOL, STUDENT);
+    assert.equal(withEnrollment.years[1].reEnrollmentApproved, false);
+
+    nextEnrollment = null;
+    assert.equal((await competenceService.billingContext(SCHOOL, STUDENT)).years.length, 1);
+  } finally {
+    originals.forEach(([model, key, value]) => { model[key] = value; });
+  }
+});

@@ -197,6 +197,7 @@ class InvoiceCompetenceService {
           || next.request?.targetGradeName
           || null,
         gradeName: next.enrollment?.class?.grade || next.request?.targetGradeName || null,
+        reEnrollmentApproved: Boolean(next.request),
         ...await this._nextYearValue(schoolId, nextYear, next),
         monthValues: nextOffers,
       });
