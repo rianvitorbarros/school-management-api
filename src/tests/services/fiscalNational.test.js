@@ -48,7 +48,7 @@ const school = {
     environment: 'homologation',
     provider: 'national',
     issuer: { ibgeCityCode: '1505536' },
-    taxation: { taxRegime: 'simples_nacional', nationalTaxCode: '080101', nbsCode: '122012000', issRate: 2 },
+    taxation: { taxRegime: 'simples_nacional', nationalTaxCode: '080101', nbsCode: '122012000', issRate: 2, simplesTotalPercent: 6 },
     numbering: { series: '1', nextNumber: 10 },
   },
 };
@@ -151,6 +151,9 @@ test('a DPS assinada passa no XSD oficial (homologação: leiaute 1.02 da NT 009
   assert.match(xml, /<tpEmit>1<\/tpEmit><finNFSe>0<\/finNFSe><cLocEmi>/);
   assert.match(xml, /<\/toma><indDest>0<\/indDest><serv>/);
   assert.match(xml, /<cTribNac>080101<\/cTribNac><cNBS>122012000<\/cNBS><xDescServ>/); // 1.02: NBS antes da descrição
+  // ME/EPP: alíquota aproximada do Simples, nunca indTotTrib (regra E0712).
+  assert.match(xml, /<totTrib><pTotTribSN>6\.00<\/pTotTribSN><\/totTrib>/);
+  assert.doesNotMatch(xml, /indTotTrib/);
   assert.match(xml, /<toma><CPF>52998224725<\/CPF><xNome>Maria &amp; Oliveira &lt;Mãe&gt;<\/xNome><end><endNac><cMun>1505536<\/cMun><CEP>68515000<\/CEP>/);
   assert.match(xml, /<regTrib><opSimpNac>3<\/opSimpNac><regApTribSN>1<\/regApTribSN><regEspTrib>0<\/regEspTrib><\/regTrib>/);
   assert.doesNotMatch(xml, /<pAliq>/); // Simples: aliquota vem do municipio

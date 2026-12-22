@@ -133,6 +133,10 @@ class NationalFiscalProvider {
         // No Simples a aliquota vem da parametrizacao do municipio; fora dele, a configurada.
         issRate: regime.opSimpNac === 1 && Number.isFinite(issRate) && issRate > 0 ? issRate.toFixed(2) : undefined,
         pisCofins: regime.opSimpNac !== 1 ? { cst: '99', retention: 0 } : undefined,
+        // ME/EPP: aliquota aproximada no Simples (pTotTribSN); indTotTrib e recusado (E0712).
+        simplesTotalPercent: regime.opSimpNac === 3 && Number(fiscal.taxation?.simplesTotalPercent) > 0
+          ? Number(fiscal.taxation.simplesTotalPercent).toFixed(2)
+          : undefined,
       },
     };
   }

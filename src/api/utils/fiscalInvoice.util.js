@@ -321,6 +321,10 @@ function buildReadiness(school = {}, now = new Date()) {
     { key: 'service_item', group: 'taxation', label: 'Serviço prestado (LC 116)', done: Boolean(String(taxation.serviceListItem || '').trim()) },
     { key: 'national_tax_code', group: 'taxation', label: 'Código de tributação nacional', done: Boolean(String(taxation.nationalTaxCode || '').trim()) },
     { key: 'iss_rate', group: 'taxation', label: 'Alíquota de ISS', done: Number.isFinite(taxation.issRate) },
+    // ME/EPP do Simples: a nota precisa da aliquota aproximada (pTotTribSN, regra E0712).
+    ...(taxation.taxRegime === 'simples_nacional'
+      ? [{ key: 'simples_rate', group: 'taxation', label: 'Alíquota do Simples Nacional (tributos aproximados)', done: Number(taxation.simplesTotalPercent) > 0 }]
+      : []),
     { key: 'description', group: 'rules', label: 'Texto da nota', done: true },
     { key: 'certificate', group: 'emitter', label: 'Certificado digital válido', done: certificateValid },
     { key: 'emitter', group: 'emitter', label: 'Emissor e numeracao', done: fiscal.provider && fiscal.provider !== 'simulated' && Number(fiscal.numbering?.nextNumber) > 0 },
@@ -329,7 +333,7 @@ function buildReadiness(school = {}, now = new Date()) {
   const doneCount = items.filter((item) => item.done).length;
   const identityDone = items[0].done;
   // Emissor Nacional na Producao Restrita: o minimo que a Receita confere.
-  const nationalKeys = ['issuer_identity', 'issuer_address', 'tax_regime', 'national_tax_code', 'certificate'];
+  const nationalKeys = ['issuer_identity', 'issuer_address', 'tax_regime', 'national_tax_code', 'simples_rate', 'certificate'];
   const nationalMissing = items.filter((item) => nationalKeys.includes(item.key) && !item.done).map((item) => item.label);
   return {
     items,

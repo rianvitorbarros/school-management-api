@@ -158,6 +158,9 @@ const SchoolSchema = new mongoose.Schema(
         nbsCode: { type: String, trim: true },
         cnae: { type: String, trim: true },
         issRate: { type: Number, min: 0, max: 5 }, // percentual
+        // Simples Nacional (ME/EPP): aliquota aproximada dos tributos na nota
+        // (Lei 12.741/2012). Vai em pTotTribSN; a Receita recusa indTotTrib (E0712).
+        simplesTotalPercent: { type: Number, min: 0, max: 100 },
         issWithheld: { type: Boolean, default: false },
       },
       rules: {

@@ -118,8 +118,17 @@ test('checklist de configuracao', () => {
       certificate: { validUntil: new Date(Date.now() + 86400000), taxId: '11222333000181' },
     },
   };
+  // Simples Nacional (ME/EPP) sem a aliquota aproximada: a Receita recusa (E0712).
+  const withoutRate = util.buildReadiness(school);
+  assert.equal(withoutRate.totalCount, 11);
+  assert.equal(withoutRate.items.find((item) => item.key === 'simples_rate').done, false);
+  assert.equal(withoutRate.canIssueNationalTest, false);
+  assert.equal(withoutRate.canIssueProduction, false);
+
+  school.fiscalConfig.taxation.simplesTotalPercent = 6;
   const full = util.buildReadiness(school);
-  assert.equal(full.doneCount, 10);
+  assert.equal(full.doneCount, 11);
+  assert.equal(full.canIssueNationalTest, true);
   assert.equal(full.canIssueProduction, true);
 
   const otherCnpj = util.buildReadiness({ ...school, fiscalConfig: { ...school.fiscalConfig, certificate: { validUntil: new Date(Date.now() + 86400000), taxId: '99999999000191' } } });
