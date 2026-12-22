@@ -88,7 +88,9 @@ class NationalFiscalProvider {
     const school = this.school;
     const fiscal = school.fiscalConfig || {};
     const cityCode = schoolCityCode(school);
-    const takerAddress = payload.taker?.address || {};
+    // Aceita subdocumento do Mongoose: espalhar um ({ ...sub }) perde CEP, rua e bairro.
+    const rawAddress = payload.taker?.address || {};
+    const takerAddress = typeof rawAddress.toObject === 'function' ? rawAddress.toObject() : rawAddress;
     const takerCity = takerAddress.ibgeCityCode || cityCodeOf(takerAddress.city, takerAddress.state);
     const regime = regimeOf(fiscal.taxation?.taxRegime);
     const issRate = Number(fiscal.taxation?.issRate);
