@@ -68,6 +68,7 @@ function brazilDateParts(date) {
 }
 
 function competenceOf(invoice = {}) {
+  if (/^\d{4}-\d{2}$/.test(String(invoice.competence || ''))) return invoice.competence;
   const base = invoice.dueDate || invoice.paidAt || invoice.createdAt || new Date();
   const { year, month } = brazilDateParts(base);
   return `${year}-${String(month).padStart(2, '0')}`;

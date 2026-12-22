@@ -1,5 +1,6 @@
 // src/api/controllers/invoice.controller.js
 const InvoiceService = require('../services/invoice.service');
+const invoiceCompetenceService = require('../services/invoiceCompetence.service');
 const appEmitter = require('../../loaders/eventEmitter');
 const { buildOutcomePayload, getOutcomeDescriptor, mapDispatchErrorCode } = require('../utils/notificationOutcome.util');
 
@@ -85,7 +86,10 @@ class InvoiceController {
     } catch (error) {
       console.error('❌ ERRO no InvoiceController.create:', error.message);
       // Retornando 400 com JSON garantido para o Frontend ler 'errorJson["message"]'
-      res.status(400).json({ message: error.message || 'Erro desconhecido ao criar fatura.' });
+      res.status(error.status || 400).json({
+        message: error.message || 'Erro desconhecido ao criar fatura.',
+        ...(error.code ? { code: error.code, details: error.details || null } : {}),
+      });
     }
   }
 
@@ -247,7 +251,7 @@ class InvoiceController {
       const result = await InvoiceService.registerManualPayment(id, schoolId, req.body, req.user, req.file);
       const message = result.gatewayWarning ||
         (result.gatewayCancelStatus === 'success'
-          ? 'Pagamento registrado manualmente e boleto Cora cancelado com sucesso.'
+          ? 'Pagamento registrado manualmente e boleto/Pix cancelado com sucesso.'
           : 'Pagamento registrado manualmente com sucesso.');
 
       appEmitter.emit('invoice:updated', result.invoice);
@@ -266,6 +270,67 @@ class InvoiceController {
         code: error.code || 'MANUAL_PAYMENT_FAILED',
         message: error.message,
       });
+    }
+  }
+
+  /**
+   * Registra uma mensalidade ja recebida, sem gerar cobranca no banco.
+   */
+  async registerPaid(req, res) {
+    try {
+      const invoice = await InvoiceService.registerPaidInvoice(req.body, req.user.school_id, req.user, req.file);
+      appEmitter.emit('invoice:created', invoice);
+      return res.status(201).json({
+        success: true,
+        invoice,
+        message: 'Pagamento registrado. O recibo já pode ser emitido.',
+      });
+    } catch (error) {
+      console.error('❌ ERRO no InvoiceController.registerPaid:', error.message);
+      return res.status(error.status || 400).json({
+        success: false,
+        code: error.code || 'PAID_INVOICE_FAILED',
+        message: error.message,
+        details: error.details || null,
+      });
+    }
+  }
+
+  /**
+   * Estorna um pagamento registrado manualmente.
+   */
+  async reverseManualPayment(req, res) {
+    try {
+      const result = await InvoiceService.reverseManualPayment(
+        req.params.id, req.user.school_id, req.body, req.user
+      );
+      appEmitter.emit('invoice:updated', result.invoice);
+      return res.status(200).json({
+        success: true,
+        invoice: result.invoice,
+        gatewayWarning: result.gatewayWarning,
+        message: result.gatewayWarning || 'Pagamento estornado. O mês está livre para uma nova cobrança.',
+      });
+    } catch (error) {
+      console.error('❌ ERRO no InvoiceController.reverseManualPayment:', error.message);
+      return res.status(error.status || 400).json({
+        success: false,
+        code: error.code || 'MANUAL_PAYMENT_REVERSAL_FAILED',
+        message: error.message,
+      });
+    }
+  }
+
+  /**
+   * Anos letivos, turma e valor sugerido para cobrar o aluno.
+   */
+  async getBillingContext(req, res, next) {
+    try {
+      const context = await invoiceCompetenceService.billingContext(req.user.school_id, req.params.studentId);
+      return res.status(200).json(context);
+    } catch (error) {
+      console.error('❌ ERRO no InvoiceController.getBillingContext:', error.message);
+      return next(error);
     }
   }
 

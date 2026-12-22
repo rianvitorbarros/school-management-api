@@ -144,7 +144,7 @@ async function manualIssues(schoolId, studentId, items, canManage) {
       student: studentId,
       dueDate: { $gte: new Date(Date.UTC(fy, fm - 2, 20)), $lt: new Date(Date.UTC(ly, lm, 10)) },
     })
-      .select('description category dueDate paidAt createdAt paymentMethod status')
+      .select('description category competence dueDate paidAt createdAt paymentMethod status')
       .lean(),
   ]);
   items.forEach((item) => {
@@ -257,7 +257,7 @@ async function loadContext(schoolId, studentId, invoiceIds) {
       .select('fullName gender cpf email phoneNumber address financialResp financialTutorId tutors')
       .lean(),
     Invoice.find({ _id: { $in: invoiceIds }, school_id: schoolId })
-      .select('student tutor description category value paidAmount status dueDate paidAt paymentMethod')
+      .select('student tutor description category competence value paidAmount status dueDate paidAt paymentMethod')
       .lean(),
     Enrollment.find({ student: studentId, school_id: schoolId })
       .select('academicYear class status')

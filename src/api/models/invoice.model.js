@@ -44,6 +44,10 @@ const manualPaymentSchema = new Schema(
     receiptData: { type: Buffer, select: false },
     registeredBy: { type: Schema.Types.ObjectId, ref: 'User' },
     registeredAt: { type: Date },
+    // Estorno: a fatura fica cancelada e o registro original e mantido.
+    reversedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    reversedAt: { type: Date },
+    reversalReason: { type: String },
   },
   { _id: false }
 );
@@ -78,6 +82,12 @@ const invoiceSchema = new Schema(
       type: String,
       enum: ['tuition', 'enrollment', 'negotiation', 'material', 'uniform', 'event', 'other'],
     },
+    // Mes de referencia (AAAA-MM) e ano letivo. Ausentes nas faturas antigas,
+    // em que vale o mes do vencimento.
+    competence: { type: String, match: /^\d{4}-(0[1-9]|1[0-2])$/ },
+    academicYear: { type: Number },
+    // "AAAA-MM:tipo" enquanto a cobranca esta ativa; base do indice unico.
+    activeCompetenceKey: { type: String },
     value: { type: Number, required: true }, // Em centavos
     dueDate: { type: Date, required: true },
     status: {
@@ -124,5 +134,22 @@ const invoiceSchema = new Schema(
   { timestamps: true }
 );
 
+const ACTIVE_COMPETENCE_INDEX = [
+  { school_id: 1, student: 1, activeCompetenceKey: 1 },
+  {
+    unique: true,
+    name: 'one_active_invoice_per_competence',
+    partialFilterExpression: { activeCompetenceKey: { $type: 'string' } },
+  },
+];
+invoiceSchema.index(...ACTIVE_COMPETENCE_INDEX);
+
+// Cobranca cancelada libera o mes para uma nova.
+invoiceSchema.pre('save', function releaseCompetence(next) {
+  if (this.status === 'canceled' && this.activeCompetenceKey) this.activeCompetenceKey = undefined;
+  next();
+});
+
 const Invoice = mongoose.model('Invoice', invoiceSchema);
 module.exports = Invoice;
+module.exports.ACTIVE_COMPETENCE_INDEX = ACTIVE_COMPETENCE_INDEX;
