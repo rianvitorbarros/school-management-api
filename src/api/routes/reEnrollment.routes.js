@@ -3,6 +3,8 @@ const controller = require('../controllers/reEnrollment.controller');
 const { verifyToken } = require('../middlewares/auth.middleware');
 const { verifyGuardianToken } = require('../middlewares/guardianAuth.middleware');
 const publicController = require('../controllers/publicReEnrollment.controller');
+const preEnrollmentController = require('../controllers/preEnrollment.controller');
+const { requireEnrollmentStaff } = require('../utils/reEnrollmentPermission.util');
 
 // Public re-enrollment link (no login: child's name + guardian CPF).
 router.get('/public/re-enrollment/:schoolId/context', publicController.context);
@@ -34,8 +36,15 @@ router.get('/admin/re-enrollment/readiness', verifyToken, controller.readiness);
 router.use('/re-enrollment-requests', verifyToken);
 router.get('/re-enrollment-requests', controller.listAdmin);
 router.get('/re-enrollment-requests/:id', controller.getAdmin);
-router.post('/re-enrollment-requests/:id/approve', controller.approve);
-router.post('/re-enrollment-requests/:id/reject', controller.reject);
-router.post('/re-enrollment-requests/:id/effectivate', controller.effectivate);
+router.post('/re-enrollment-requests/:id/approve', requireEnrollmentStaff, controller.approve);
+router.post('/re-enrollment-requests/:id/reject', requireEnrollmentStaff, controller.reject);
+router.post('/re-enrollment-requests/:id/effectivate', requireEnrollmentStaff, controller.effectivate);
+
+// Pre-matricula feita pela escola, na ficha do aluno.
+router.use('/pre-enrollments', verifyToken, requireEnrollmentStaff);
+router.get('/pre-enrollments/:studentId', preEnrollmentController.status);
+router.get('/pre-enrollments/:studentId/options', preEnrollmentController.options);
+router.put('/pre-enrollments/:studentId', preEnrollmentController.confirm);
+router.post('/pre-enrollments/:studentId/cancel', preEnrollmentController.cancel);
 
 module.exports = router;

@@ -11,6 +11,7 @@ const { runTechnicalSchoolProductionBootstrap } = require('./loaders/technicalPr
 const { ensureSchoolUserMembershipIndexes } = require('./loaders/schoolUserMembershipIndexes');
 const { ensureFiscalDocumentIndexes } = require('./loaders/fiscalDocumentIndexes');
 const { ensureInvoiceIndexes } = require('./loaders/invoiceIndexes');
+const { ensureReEnrollmentIndexes } = require('./loaders/reEnrollmentIndexes');
 
 const PORT = process.env.PORT || 3000;
 const HOST = '0.0.0.0';
@@ -20,6 +21,7 @@ const startServer = async () => {
   await ensureSchoolUserMembershipIndexes();
   await ensureFiscalDocumentIndexes();
   await ensureInvoiceIndexes();
+  await ensureReEnrollmentIndexes();
 
   initCronJobs();
   whatsappSubscriber();

@@ -53,6 +53,7 @@ const {
   sanitizeReasonText,
   summarizeUserAgent,
 } = require('../utils/guardianAudit.util');
+const { pickCurrentEnrollment } = require('../utils/currentEnrollment.util');
 
 const ADMIN_ROLES = new Set([
   'ADMIN',
@@ -910,21 +911,14 @@ class GuardianAuthService {
       classes.map((classDoc) => [this._extractId(classDoc._id), classDoc])
     );
 
-    const latestEnrollmentByStudentId = new Map();
-    const sortedEnrollments = [...enrollments].sort((left, right) => {
-      const yearDiff = Number(right.academicYear || 0) - Number(left.academicYear || 0);
-      if (yearDiff !== 0) return yearDiff;
-
-      const leftDate = new Date(left.enrollmentDate || 0).getTime();
-      const rightDate = new Date(right.enrollmentDate || 0).getTime();
-      return rightDate - leftDate;
-    });
-
-    sortedEnrollments.forEach((enrollment) => {
-      const studentId = this._extractId(enrollment.student);
-      if (!studentId || latestEnrollmentByStudentId.has(studentId)) return;
-      latestEnrollmentByStudentId.set(studentId, enrollment);
-    });
+    const currentEnrollmentByStudentId = new Map(
+      studentIds.map((studentId) => [
+        this._extractId(studentId),
+        pickCurrentEnrollment(enrollments.filter(
+          (enrollment) => this._extractId(enrollment.student) === this._extractId(studentId)
+        )),
+      ])
+    );
 
     const relationshipByStudentId = new Map(
       links.map((link) => [
@@ -936,7 +930,7 @@ class GuardianAuthService {
     return this._sortGuardianLinkedStudents(
       students.map((student) => {
         const studentId = this._extractId(student._id);
-        const enrollment = latestEnrollmentByStudentId.get(studentId) || null;
+        const enrollment = currentEnrollmentByStudentId.get(studentId) || null;
         const classInfo =
           classById.get(
             this._extractId(enrollment?.class) || this._extractId(student.classId)

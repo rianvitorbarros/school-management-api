@@ -7,6 +7,7 @@ const Enrollment = require('../models/enrollment.model');
 const School = require('../models/school.model');
 const enrollmentOfferService = require('./enrollmentOffer.service');
 const AuditLog = require('../models/auditLog.model');
+const { acquireEnrollmentLock, releaseEnrollmentLock } = require('../utils/enrollmentLock.util');
 const feePlans = require('./academicMonthlyFeePlan.service');
 const classService = require('./class.service');
 const { resolveClasses } = require('./classOccupancy.service');
@@ -457,25 +458,12 @@ function normalizeTutorData(tutorData = null, registrationType) {
 }
 
 class RegistrationRequestService {
-  async _acquireSchoolMutationLock(schoolId) {
-    const token = new mongoose.Types.ObjectId().toString();
-    const now = new Date();
-    try {
-      await mongoose.connection.collection('registration_approval_locks').updateOne(
-        { _id: String(schoolId), expiresAt: { $lte: now } },
-        { $set: { token, expiresAt: new Date(now.getTime() + 300000) } },
-        { upsert: true }
-      );
-    } catch (error) {
-      if (error.code === 11000) throw createHttpError('Outra operação de matrícula está em andamento. Tente novamente.', 409);
-      throw error;
-    }
-    return token;
+  _acquireSchoolMutationLock(schoolId) {
+    return acquireEnrollmentLock(schoolId);
   }
 
-  async _releaseSchoolMutationLock(schoolId, token) {
-    await mongoose.connection.collection('registration_approval_locks')
-      .deleteOne({ _id: String(schoolId), token }).catch(() => {});
+  _releaseSchoolMutationLock(schoolId, token) {
+    return releaseEnrollmentLock(schoolId, token);
   }
 
   async _assertSchoolExists(schoolId) {

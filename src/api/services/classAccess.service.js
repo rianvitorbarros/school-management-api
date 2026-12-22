@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const Class = require('../models/class.model');
 const Enrollment = require('../models/enrollment.model');
 const Horario = require('../models/horario.model');
+const { pickCurrentEnrollment } = require('../utils/currentEnrollment.util');
 
 const PRIVILEGED_ROLES = new Set([
   'ADMIN',
@@ -185,9 +186,8 @@ async function ensureStudentAccessInAnyOwnedClass({
     query.class = { $in: classIds };
   }
 
-  const enrollment = await Enrollment.findOne(query)
-    .select('_id student class status academicYear enrollmentDate')
-    .sort({ enrollmentDate: -1, createdAt: -1 });
+  const enrollment = pickCurrentEnrollment(await Enrollment.find(query)
+    .select('_id student class status academicYear enrollmentDate createdAt'));
 
   if (!enrollment) {
     throw createHttpError('Aluno nao encontrado nas suas turmas.', 404);

@@ -47,4 +47,4 @@ function getFiscalContext(req, { manage = false } = {}) {
   return { schoolId: String(schoolId), actorId: String(actorId), canManage: canManage(user) };
 }
 
-module.exports = { canIssue, canManage, getFiscalContext };
+module.exports = { actorRoles, canIssue, canManage, getFiscalContext };

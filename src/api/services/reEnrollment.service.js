@@ -8,8 +8,11 @@ const Student = require('../models/student.model');
 const Enrollment = require('../models/enrollment.model');
 const Class = require('../models/class.model');
 const Invoice = require('../models/invoice.model');
+const AuditLog = require('../models/auditLog.model');
+const seats = require('./classSeats.service');
 const academicMonthlyFeePlanService = require('./academicMonthlyFeePlan.service');
 const { normalizeAcademicGrade: normalizeGrade, isNumberedPeriod } = require('../utils/academicGrade.util');
+const { withEnrollmentLock } = require('../utils/enrollmentLock.util');
 
 function httpError(message, statusCode = 400, code = null) {
   const error = new Error(message);
@@ -205,7 +208,7 @@ class ReEnrollmentService {
       return { request, created: true };
     } catch (error) {
       if (error?.code !== 11000) throw error;
-      const existing = await ReEnrollmentRequest.findOne({ school_id: schoolId, studentId, academicYearTo: period.academicYearTo, status: 'PENDING' });
+      const existing = await ReEnrollmentRequest.findOne({ school_id: schoolId, studentId, academicYearTo: period.academicYearTo, status: { $in: ['PENDING', 'APPROVED'] } });
       if (existing) return { request: existing, created: false };
       throw error;
     }
@@ -226,7 +229,8 @@ class ReEnrollmentService {
   async getAdminRequest(id, schoolId) {
     const item = await ReEnrollmentRequest.findOne({ _id: id, school_id: schoolId }).populate('studentId').populate('guardianId', 'fullName phoneNumber email relationship').populate('currentEnrollmentId').populate('approvalEnrollmentId').lean();
     if (!item) throw httpError('Solicitação de rematrícula não encontrada.', 404, 'RE_ENROLLMENT_NOT_FOUND');
-    return item;
+    const overdue = await this._financialState(schoolId, idOf(item.studentId));
+    return { ...item, currentOverdueCount: overdue.count };
   }
   async _createTargetEnrollment(request, schoolId, userId, targetClassId) {
     if (request.approvalEnrollmentId) return { enrollment: await Enrollment.findOne({ _id: request.approvalEnrollmentId, school_id: schoolId }), reused: true };
@@ -238,6 +242,7 @@ class ReEnrollmentService {
     if (enrollment) {
       if (String(enrollment.class) !== String(targetClass._id)) throw httpError('O aluno já possui uma matrícula em outra turma no ano letivo de destino.', 409, 'TARGET_ENROLLMENT_CONFLICT');
     } else {
+      await seats.assertSeat({ schoolId, classDoc: targetClass, studentId: request.studentId });
       try { enrollment = await new Enrollment({ student: request.studentId, class: targetClass._id, academicYear: request.academicYearTo, school_id: schoolId, agreedFee: request.monthlyFeeSnapshotCents / 100, status: 'Ativa' }).save(); }
       catch (error) {
         if (error?.code !== 11000) throw error;
@@ -252,25 +257,43 @@ class ReEnrollmentService {
     request.enrollmentCreatedBy = userId || null;
     return { enrollment, reused: false };
   }
-  async approveRequest(id, schoolId, userId, { targetClassId = null } = {}) {
+  /** Registra no log quem mexeu na rematricula, quando e para qual turma. */
+  async audit({ schoolId, actorId, request, action = 'UPDATE', event, reason = '', previous, current }) {
+    if (!actorId) return;
+    try {
+      await AuditLog.create({
+        school: schoolId, actor: actorId, entity: 'ReEnrollmentRequest', entityId: request._id, action,
+        changes: { previous, current }, reason: [event, reason].filter(Boolean).join(': '),
+      });
+    } catch (error) {
+      console.error('[Rematrícula] não foi possível gravar o log:', error.message);
+    }
+  }
+  approveRequest(id, schoolId, userId, options = {}) {
+    return withEnrollmentLock(schoolId, () => this._approveRequest(id, schoolId, userId, options));
+  }
+  async _approveRequest(id, schoolId, userId, { targetClassId = null } = {}) {
     const request = await ReEnrollmentRequest.findOne({ _id: id, school_id: schoolId });
     if (!request) throw httpError('Solicitação de rematrícula não encontrada.', 404, 'RE_ENROLLMENT_NOT_FOUND');
     if (request.status !== 'PENDING') throw httpError('Somente solicitações pendentes podem ser aprovadas.', 409, 'RE_ENROLLMENT_NOT_PENDING');
-    const finance = await this._financialState(schoolId, request.studentId);
-    if (finance.blocked) throw httpError('A aprovação foi bloqueada: há pendência financeira vencida.', 409, 'RE_ENROLLMENT_FINANCIAL_BLOCK');
     const selectedClassId = targetClassId || request.targetClassId;
     const result = selectedClassId ? await this._createTargetEnrollment(request, schoolId, userId, selectedClassId) : { enrollment: null };
     request.status = 'APPROVED'; request.reviewedBy = userId; request.reviewedAt = new Date();
     await request.save();
+    await this.audit({ schoolId, actorId: userId, request, event: 'RE_ENROLLMENT_APPROVED', previous: { status: 'PENDING' }, current: { status: 'APPROVED', targetClass: result.enrollment ? request.targetClassSnapshot : null, enrollmentId: idOf(result.enrollment) } });
     return { request, enrollment: result.enrollment };
   }
-  async effectivateRequest(id, schoolId, userId, { targetClassId } = {}) {
+  effectivateRequest(id, schoolId, userId, options = {}) {
+    return withEnrollmentLock(schoolId, () => this._effectivateRequest(id, schoolId, userId, options));
+  }
+  async _effectivateRequest(id, schoolId, userId, { targetClassId } = {}) {
     if (!targetClassId) throw httpError('Selecione a turma de destino para efetivar a matrícula.', 400, 'TARGET_CLASS_REQUIRED');
     const request = await ReEnrollmentRequest.findOne({ _id: id, school_id: schoolId });
     if (!request) throw httpError('Solicitação de rematrícula não encontrada.', 404, 'RE_ENROLLMENT_NOT_FOUND');
     if (request.status !== 'APPROVED') throw httpError('Somente solicitações aprovadas podem ser efetivadas.', 409, 'RE_ENROLLMENT_NOT_APPROVED');
     const result = await this._createTargetEnrollment(request, schoolId, userId, targetClassId);
     await request.save();
+    if (!result.reused) await this.audit({ schoolId, actorId: userId, request, event: 'RE_ENROLLMENT_CLASS_DEFINED', previous: { status: 'APPROVED', targetClass: null }, current: { status: 'APPROVED', targetClass: request.targetClassSnapshot, enrollmentId: idOf(result.enrollment) } });
     return { request, enrollment: result.enrollment, reused: result.reused };
   }
   async rejectRequest(id, schoolId, userId, reason) {
@@ -278,7 +301,9 @@ class ReEnrollmentService {
     if (!request) throw httpError('Solicitação de rematrícula não encontrada.', 404, 'RE_ENROLLMENT_NOT_FOUND');
     if (request.status !== 'PENDING') throw httpError('Somente solicitações pendentes podem ser rejeitadas.', 409, 'RE_ENROLLMENT_NOT_PENDING');
     request.status = 'REJECTED'; request.reviewedBy = userId; request.reviewedAt = new Date(); request.rejectionReason = String(reason || '').trim();
-    return request.save();
+    await request.save();
+    await this.audit({ schoolId, actorId: userId, request, event: 'RE_ENROLLMENT_REJECTED', reason: request.rejectionReason, previous: { status: 'PENDING' }, current: { status: 'REJECTED' } });
+    return request;
   }
 }
 module.exports = new ReEnrollmentService();

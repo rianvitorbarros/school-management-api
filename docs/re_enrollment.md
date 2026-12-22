@@ -22,7 +22,7 @@ As rotas administrativas usam o token da escola; `school_id` nunca é recebido d
 
 ## Aprovação, finanças e notificações
 
-Pendências financeiras vencidas e não pagas/canceladas bloqueiam a solicitação e a aprovação. Ao aprovar com turma de destino válida, cria-se a `Enrollment` do ano seguinte. Sem turma de destino, a solicitação é aprovada **sem** criar matrícula; nenhuma turma é criada automaticamente e a matrícula atual não é alterada.
+Pendências financeiras vencidas e não pagas/canceladas bloqueiam a solicitação feita pelos pais (app e link público). Não bloqueiam a escola: na aprovação e na pré-matrícula aparecem só como aviso. Ao aprovar com turma de destino válida, cria-se a `Enrollment` do ano seguinte. Sem turma de destino, a solicitação é aprovada **sem** criar matrícula; nenhuma turma é criada automaticamente e a matrícula atual não é alterada.
 
 Os eventos `re_enrollment:created`, `re_enrollment:approved` e `re_enrollment:rejected` geram notificações para equipe ou responsável. O script `src/scripts/configureReEnrollment.js` continua apenas como apoio/auditoria; a configuração operacional é feita pela interface administrativa.
 
@@ -30,7 +30,26 @@ Os eventos `re_enrollment:created`, `re_enrollment:approved` e `re_enrollment:re
 
 `APPROVED` continua significando que a escola aprovou a solicitação. A matrícula é identificada separadamente por `approvalEnrollmentId`: ausente, a solicitação aguarda definição de turma; presente, a matrícula do próximo ano está efetivada. `enrollmentCreatedAt` e `enrollmentCreatedBy` registram a operação.
 
-`POST /api/re-enrollment-requests/:id/effectivate` recebe `targetClassId` para concluir uma solicitação aprovada que aguardava turma. A mesma rotina interna usada na aprovação com turma valida escola, ano, nível, série e matrícula existente. Não há nova regra financeira nessa etapa: a política financeira é validada ao solicitar e revalidada ao aprovar.
+`POST /api/re-enrollment-requests/:id/effectivate` recebe `targetClassId` para concluir uma solicitação aprovada que aguardava turma. A mesma rotina interna usada na aprovação com turma valida escola, ano, nível, série e matrícula existente. Não há nova regra financeira nessa etapa: a política financeira é validada ao solicitar.
+
+## Pré-matrícula pela ficha do aluno
+
+A escola faz a pré-matrícula sem esperar o pedido dos pais. Rotas (gestão e secretaria; escola e autor vêm do token):
+
+- `GET /api/pre-enrollments/:studentId` — situação para o selo da ficha: `NONE`, `PENDING`, `APPROVED_WITHOUT_CLASS`, `APPROVED` ou `NO_CURRENT_ENROLLMENT`.
+- `GET /api/pre-enrollments/:studentId/options` — progressão sugerida, turmas do próximo ano com vagas e mensalidade, faturas vencidas (aviso) e mensalidades do próximo ano.
+- `PUT /api/pre-enrollments/:studentId` `{ targetYear, targetClassId, expectedClassId, guardianId, notes, gradeChangeReason }` — confirma, define a turma, aprova o pedido dos pais ou troca a turma. `expectedClassId` é a turma que a tela mostrava; se outra pessoa mudou antes, responde 409 `PRE_ENROLLMENT_CHANGED`.
+- `POST /api/pre-enrollments/:studentId/cancel` `{ targetYear, reason, acknowledgeInvoices }` — remove só a matrícula do próximo ano. Havendo mensalidade do ano de destino, responde 409 `TARGET_YEAR_INVOICES` até vir `acknowledgeInvoices: true`; as mensalidades não são alteradas.
+
+Usa a mesma `ReEnrollmentRequest`, com `origin: 'SCHOOL'` quando criada pela escola; pedido existente é reaproveitado. O índice `uniq_active_reenrollment_per_student_year` impede dois pedidos ativos por aluno e ano. Não gera cobrança nem aviso aos responsáveis: emite só `re_enrollment:updated`, que atualiza as telas abertas da escola.
+
+Outra série exige `gradeChangeReason` e perfil de administração, direção ou coordenação. Sem mensalidade publicada, vale a `monthlyFee` da turma.
+
+**Vagas.** Tudo que cria matrícula passa pela trava por escola (`utils/enrollmentLock.util.js`) e confere a capacidade em `services/classSeats.service.js` com a trava na mão. Turma sem capacidade definida não tem limite. Cada operação fica em `AuditLog` (`entity: 'ReEnrollmentRequest'`); o cancelamento guarda a cópia da matrícula removida.
+
+**Matrícula atual.** Com a pré-matrícula, o aluno tem duas matrículas ativas. Quem precisa da atual usa `utils/currentEnrollment.util.js`, nunca a mais recente.
+
+Testes com banco descartável: `TEST_MONGO_URI=mongodb://127.0.0.1:27017/test_pre_enrollment node --test src/tests/integration/preEnrollment.integration.test.js`.
 
 ## Link público de rematrícula
 
