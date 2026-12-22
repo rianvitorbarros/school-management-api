@@ -60,6 +60,15 @@ function errorsOf(json) {
   }));
 }
 
+/** Erro em formato que errorsOf nao conhece: mostra o que a Receita disse. */
+function withFallback(errors, json, body) {
+  if (errors.some((item) => item.code || item.message)) return errors;
+  const detail = json?.mensagem || json?.message || json?.title
+    || (json?.errors && JSON.stringify(json.errors))
+    || String(body || '').replace(/\s+/g, ' ').trim();
+  return detail ? [{ code: '', message: String(detail).slice(0, 500) }] : errors;
+}
+
 function parseJson(body) {
   try { return JSON.parse(body); } catch (_) { return undefined; }
 }
@@ -147,7 +156,7 @@ class SefinClient {
       return { ok: true, accessKey: json.chaveAcesso, xml: decodeXml(json.nfseXmlGZipB64), alerts: errorsOf({ erros: json.alertas }) };
     }
     if (!json) throw new SefinError(`Resposta inesperada da Receita (HTTP ${r.status}).`, r.status, r.body);
-    return { ok: false, status: r.status, errors: errorsOf(json) };
+    return { ok: false, status: r.status, errors: withFallback(errorsOf(json), json, r.body) };
   }
 
   /** POST /nfse/{chave}/eventos: registra um evento (cancelamento). */
@@ -159,7 +168,7 @@ class SefinClient {
     const content = json?.eventoXmlGZipB64 || json?.eventos?.[0]?.arquivoXml;
     if ((r.status === 200 || r.status === 201) && content) return { ok: true, xml: decodeXml(content) };
     if (!json) throw new SefinError(`Resposta inesperada da Receita (HTTP ${r.status}).`, r.status, r.body);
-    return { ok: false, status: r.status, errors: errorsOf(json) };
+    return { ok: false, status: r.status, errors: withFallback(errorsOf(json), json, r.body) };
   }
 
   /** GET /nfse/{chave}/eventos/{codigo}/1: evento ja registrado (idempotencia do cancelamento). */

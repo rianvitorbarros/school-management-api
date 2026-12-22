@@ -296,6 +296,30 @@ test('cancelamento exige motivo e libera a mensalidade', async () => {
   });
 });
 
+test('cancelamento recusado: nota de homologação é descartada, de produção não', async () => {
+  const SimulatedFiscalProvider = require('../../api/gateways/fiscal/simulated.provider');
+  const original = SimulatedFiscalProvider.prototype.cancel;
+  SimulatedFiscalProvider.prototype.cancel = async () => ({ status: 'rejected', rejection: { message: 'E9999: recusado' } });
+  try {
+    const data = fixture();
+    const ctx = { schoolId: String(data.schoolId), actorId: String(id()) };
+    await withStubs(data, async ({ created }) => {
+      const { documents } = await service.issue(ctx, { studentId: String(data.studentId), invoiceIds: [String(data.invoices.paidNov._id)] });
+      created[0].environment = 'production';
+      await assert.rejects(service.cancel(ctx, documents[0].id, { reason: 'Responsavel pediu a nota em outro CPF' }), (e) => e.code === 'FISCAL_CANCEL_REJECTED');
+      assert.equal(created[0].active, true);
+
+      created[0].environment = 'homologation';
+      const canceled = await service.cancel(ctx, documents[0].id, { reason: 'Nota de teste, sera emitida em producao' });
+      assert.equal(canceled.status, 'canceled');
+      assert.equal(created[0].active, false);
+      assert.ok(created[0].events.some((e) => e.type === 'cancel_rejected' && /E9999/.test(e.message)));
+    });
+  } finally {
+    SimulatedFiscalProvider.prototype.cancel = original;
+  }
+});
+
 test('nota recusada pelo emissor fica no historico e pode ser reenviada', async () => {
   const data = fixture();
   const ctx = { schoolId: String(data.schoolId), actorId: String(id()) };
