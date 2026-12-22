@@ -43,6 +43,7 @@ class NationalFiscalProvider {
     this.name = 'national';
     this.environment = school?.fiscalConfig?.environment === 'production' ? 'production' : 'homologation';
     this.tpAmb = this.environment === 'production' ? 1 : 2;
+    this.layout = xml.layoutFor(this.environment, options.env);
     this.options = options; // { request, now } para testes
   }
 
@@ -63,7 +64,10 @@ class NationalFiscalProvider {
   }
 
   client(certificate, environment = this.environment) {
-    return new SefinClient(certificate, environment, { request: this.options.request });
+    return new SefinClient(certificate, environment, {
+      request: this.options.request,
+      layout: xml.layoutFor(environment, this.options.env),
+    });
   }
 
   now() {
@@ -91,6 +95,7 @@ class NationalFiscalProvider {
 
     return {
       environment: this.tpAmb,
+      layout: this.layout,
       issuedAt: new Date(this.now().getTime() - 60 * 1000), // margem: a Receita recusa horario no futuro (E0008)
       appVersion: APP_VERSION,
       series: Number(payload.series || fiscal.numbering?.series || 1),
@@ -150,7 +155,7 @@ class NationalFiscalProvider {
     const amount = xml.formatAmount(payload.amountCents);
     const rate = Number(dps.values.issRate);
     const iss = Number.isFinite(rate) && rate > 0 ? ((payload.amountCents * rate) / 10000).toFixed(2) : undefined;
-    return `<NFSe xmlns="${xml.NAMESPACE}" versao="${xml.LAYOUT_VERSION}"><infNFSe Id="NFSPREVIA">`
+    return `<NFSe xmlns="${xml.NAMESPACE}" versao="${this.layout}"><infNFSe Id="NFSPREVIA">`
       + `<nNFSe></nNFSe>`
       + `<emit>${tag('CNPJ', digits(school.cnpj))}${tag('IM', dps.issuer.municipalRegistration)}${tag('xNome', school.legalName || school.name)}`
       + `<enderNac>${tag('xLgr', address.street)}${tag('nro', address.number)}${tag('xBairro', address.neighborhood)}${tag('cMun', dps.issuer.cityCode)}${tag('UF', address.state)}${tag('CEP', digits(address.zipCode))}</enderNac>`
@@ -162,7 +167,7 @@ class NationalFiscalProvider {
   /** Monta e assina a DPS. Nao envia nada. */
   signDps(dps, certificate) {
     const { id, infDps } = xml.buildInfDps(dps);
-    return { id, xml: xml.wrapDps(signElement(infDps, id, certificate)) };
+    return { id, xml: xml.wrapDps(signElement(infDps, id, certificate), dps.layout || this.layout) };
   }
 
   static readIssued(accessKey, nfseXml) {
@@ -228,7 +233,7 @@ class NationalFiscalProvider {
   /** Evento de cancelamento (101101). Idempotente: se ja houver, devolve o existente. */
   async cancel(document, reason, { reasonCode = 9 } = {}) {
     const accessKey = document.accessKey || document.externalId;
-    if (!/^\d{50}$/.test(String(accessKey || ''))) {
+    if (!xml.ACCESS_KEY.test(String(accessKey || ''))) {
       return { status: 'rejected', rejection: { code: 'FISCAL_ACCESS_KEY_MISSING', message: 'Nota sem chave de acesso do Emissor Nacional.' } };
     }
     const certificate = await this.loadCertificate();
@@ -246,7 +251,7 @@ class NationalFiscalProvider {
         at: new Date(this.now().getTime() - 60 * 1000),
         appVersion: APP_VERSION,
       });
-      const signed = xml.wrapCancellation(signElement(inf, id, certificate));
+      const signed = xml.wrapCancellation(signElement(inf, id, certificate), this.layout);
       const result = await client.registerEvent(accessKey, signed);
       if (!result.ok) {
         const message = result.errors.map((item) => [item.code, item.message].filter(Boolean).join(': ')).join(' | ')

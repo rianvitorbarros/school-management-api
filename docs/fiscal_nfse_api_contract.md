@@ -14,6 +14,19 @@ Emissores (`provider`):
   enviada por mTLS. `environment: homologation` = Produção Restrita da Receita
   (notas sem valor fiscal); `production` = notas reais.
 
+### Leiaute da DPS (NT SE/CGNFS-e 009)
+
+| Ambiente | Leiaute | Endpoint |
+|---|---|---|
+| `homologation` (Produção Restrita) | 1.02 | `sefin.producaorestrita.nfse.gov.br/SefinNacional` |
+| `production` (padrão) | 1.01 | `sefin.nfse.gov.br/SefinNacional` |
+| `production` com `FISCAL_NFSE_PRODUCTION_LAYOUT=1.02` | 1.02 | `sefin.nfse.gov.br/v2` e `adn.nfse.gov.br/v2` |
+
+- Desde 08/12/2026, a Produção Restrita recusa 1.01 com o erro E1235 ("versao 1.01 is invalid").
+- Em Produção, o endpoint `/SefinNacional` aceita 1.01 durante a transição. A data de descontinuação sai em nota técnica, e então basta definir a variável acima.
+- O leiaute 1.02 acrescenta `finNFSe` = 0 (NFS-e regular, logo depois de `tpEmit`) e `indDest` = 0 (o tomador é o destinatário, logo depois de `toma`). A chave de acesso passa a ter letras (`[0-9]{9}[0-9A-Z]{14}[0-9]{22}[0-9A-Z]{4}[0-9]`).
+- Os schemas oficiais ficam em `assets/nfse-nacional/schemas` (1.01) e em `assets/nfse-nacional/schemas-1.02` (pacote `esquemas-xsd-producao-restrita-20261208`).
+
 ### Emissor Nacional: como funciona
 
 - Numeração da DPS: série `numbering.series` (1 a 49999) e contador atômico por

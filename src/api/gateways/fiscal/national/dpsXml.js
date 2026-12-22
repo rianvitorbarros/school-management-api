@@ -1,5 +1,10 @@
 /**
- * XML do Padrao Nacional da NFS-e (leiaute 1.01): DPS e pedido de cancelamento.
+ * XML do Padrao Nacional da NFS-e (leiautes 1.01 e 1.02): DPS e pedido de cancelamento.
+ *
+ * Leiaute 1.02 (NT SE/CGNFS-e 009): a Producao Restrita so aceita 1.02 desde
+ * 08/12/2026; em Producao o endpoint /SefinNacional segue com 1.01 durante a
+ * transicao e o /v2 so aceita 1.02. Na 1.02 entram finNFSe (depois de tpEmit)
+ * e indDest (depois de toma), e a chave de acesso passa a ter letras.
  *
  * O XML sai compacto (sem espacos entre tags) e ja na forma canonica
  * (C14N exclusiva) do elemento assinado, o que permite assinar sem uma
@@ -11,6 +16,21 @@
 
 const NAMESPACE = 'http://www.sped.fazenda.gov.br/nfse';
 const LAYOUT_VERSION = '1.01';
+const LAYOUTS = ['1.01', '1.02'];
+
+function assertLayout(layout) {
+  if (!LAYOUTS.includes(layout)) throw new Error(`Leiaute da NFS-e não suportado: ${layout}`);
+  return layout;
+}
+
+/** Leiaute de cada ambiente. Producao pode ir para 1.02 por FISCAL_NFSE_PRODUCTION_LAYOUT. */
+function layoutFor(environment, env = process.env) {
+  if (environment === 'production') return assertLayout(String(env.FISCAL_NFSE_PRODUCTION_LAYOUT || '1.01').trim());
+  return '1.02';
+}
+
+/** Chave de acesso: 50 digitos (1.01) ou com letras (1.02). */
+const ACCESS_KEY = /^[0-9A-Z]{50}$/;
 const XML_DECLARATION = '<?xml version="1.0" encoding="UTF-8"?>';
 const MAX_DESCRIPTION = 2000;
 
@@ -140,6 +160,7 @@ function buildInfDps(dps) {
     number: dps.number,
   });
   const regime = dps.issuer.regime;
+  const v102 = assertLayout(dps.layout || LAYOUT_VERSION) === '1.02';
 
   const content = [
     text('tpAmb', dps.environment),
@@ -149,6 +170,7 @@ function buildInfDps(dps) {
     text('nDPS', Number(dps.number)),
     text('dCompet', dps.competenceDate),
     text('tpEmit', 1), // 1 = prestador
+    v102 ? text('finNFSe', 0) : '', // 0 = NFS-e regular
     text('cLocEmi', dps.issuer.cityCode),
     group('prest', [
       idElement(dps.issuer.document),
@@ -162,6 +184,8 @@ function buildInfDps(dps) {
       ]),
     ]),
     takerXml(dps.taker),
+    // 0 = o destinatario e o proprio tomador (o responsavel que paga).
+    v102 ? text('indDest', 0) : '',
     group('serv', [
       group('locPrest', [text('cLocPrestacao', dps.service.placeCityCode)]),
       group('cServ', [
@@ -181,13 +205,13 @@ function buildInfDps(dps) {
 }
 
 /** Coloca a infDPS assinada dentro do envelope DPS. */
-function wrapDps(signedInner) {
-  return `${XML_DECLARATION}<DPS xmlns="${NAMESPACE}" versao="${LAYOUT_VERSION}">${signedInner}</DPS>`;
+function wrapDps(signedInner, layout = LAYOUT_VERSION) {
+  return `${XML_DECLARATION}<DPS xmlns="${NAMESPACE}" versao="${assertLayout(layout)}">${signedInner}</DPS>`;
 }
 
 /** Pedido de registro do evento de cancelamento (e101101). */
 function buildInfCancellation({ environment, accessKey, authorDocument, reasonCode = 9, reason, at, appVersion }) {
-  if (!/^\d{50}$/.test(String(accessKey))) throw new Error('Chave de acesso deve ter 50 dígitos.');
+  if (!ACCESS_KEY.test(String(accessKey))) throw new Error('Chave de acesso deve ter 50 caracteres.');
   const justification = cleanText(reason).trim();
   if (justification.length < 15 || justification.length > 255) {
     throw new Error('O motivo do cancelamento deve ter de 15 a 255 caracteres.');
@@ -209,8 +233,8 @@ function buildInfCancellation({ environment, accessKey, authorDocument, reasonCo
   return { id, inf: `<infPedReg xmlns="${NAMESPACE}" Id="${id}">${content}</infPedReg>` };
 }
 
-function wrapCancellation(signedInner) {
-  return `${XML_DECLARATION}<pedRegEvento xmlns="${NAMESPACE}" versao="${LAYOUT_VERSION}">${signedInner}</pedRegEvento>`;
+function wrapCancellation(signedInner, layout = LAYOUT_VERSION) {
+  return `${XML_DECLARATION}<pedRegEvento xmlns="${NAMESPACE}" versao="${assertLayout(layout)}">${signedInner}</pedRegEvento>`;
 }
 
 /** Valor do primeiro elemento <name> dentro de um XML (leitura simples das respostas). */
@@ -227,6 +251,9 @@ function readAttr(xml, element, attr) {
 module.exports = {
   NAMESPACE,
   LAYOUT_VERSION,
+  LAYOUTS,
+  ACCESS_KEY,
+  layoutFor,
   EVENT_CODES,
   buildDpsId,
   buildInfDps,

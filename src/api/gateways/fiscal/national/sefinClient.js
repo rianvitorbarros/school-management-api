@@ -13,6 +13,8 @@ const ENVIRONMENTS = {
     tpAmb: 1,
     sefin: 'https://sefin.nfse.gov.br/SefinNacional',
     adn: 'https://adn.nfse.gov.br',
+    // Endpoints novos da NT 009: so aceitam o leiaute 1.02.
+    v2: { sefin: 'https://sefin.nfse.gov.br/v2', adn: 'https://adn.nfse.gov.br/v2' },
   },
   homologation: {
     tpAmb: 2,
@@ -69,8 +71,11 @@ class SefinClient {
    * @param {{ request?: Function, timeoutMs?: number }} options request injetavel para testes
    */
   constructor(certificate, environment, options = {}) {
-    this.urls = ENVIRONMENTS[environment];
-    if (!this.urls) throw new Error(`Ambiente inválido: ${environment}`);
+    const urls = ENVIRONMENTS[environment];
+    if (!urls) throw new Error(`Ambiente inválido: ${environment}`);
+    // Producao no leiaute 1.02 vai para os endpoints /v2; a Producao Restrita
+    // aceita 1.02 no mesmo /SefinNacional.
+    this.urls = options.layout === '1.02' && urls.v2 ? { ...urls, ...urls.v2 } : urls;
     this.timeoutMs = options.timeoutMs || 60000;
     this.request = options.request || null;
     this.agent = options.request ? null : new https.Agent({ key: certificate.keyPem, cert: certificate.chainPem, keepAlive: false });

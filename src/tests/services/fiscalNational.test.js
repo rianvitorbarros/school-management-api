@@ -17,7 +17,8 @@ const {
   NationalFiscalProvider, cityCodeOf, competenceDate,
 } = require('../../api/gateways/fiscal/national/national.provider');
 
-const SCHEMAS = path.join(__dirname, '..', '..', '..', 'assets', 'nfse-nacional', 'schemas');
+const SCHEMA_ROOT = path.join(__dirname, '..', '..', '..', 'assets', 'nfse-nacional');
+const SCHEMA_DIRS = { '1.01': path.join(SCHEMA_ROOT, 'schemas'), '1.02': path.join(SCHEMA_ROOT, 'schemas-1.02') };
 const CNPJ = '11222333000181';
 
 // e-CNPJ de mentira (autoassinado), no formato ICP: CN = "RAZAO:CNPJ".
@@ -94,22 +95,24 @@ const hasXmllint = spawnSync('xmllint', ['--version']).status === 0;
  * O XSD oficial usa `^...$` em xs:pattern (a Sefin, em .NET, le como ancora).
  * Em XML Schema eles sao literais no libxml2, entao a copia para o teste tira as ancoras.
  */
-let schemaDir = null;
-function schemas() {
-  if (schemaDir) return schemaDir;
-  schemaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nfse-xsd-'));
-  fs.readdirSync(SCHEMAS).filter((f) => f.endsWith('.xsd')).forEach((f) => {
-    const xsd = fs.readFileSync(path.join(SCHEMAS, f), 'utf8').replace(/(<xs:pattern value=")\^([^"]*)\$(")/g, '$1$2$3');
-    fs.writeFileSync(path.join(schemaDir, f), xsd);
+const schemaDirs = {};
+function schemas(layout) {
+  if (schemaDirs[layout]) return schemaDirs[layout];
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nfse-xsd-'));
+  fs.readdirSync(SCHEMA_DIRS[layout]).filter((f) => f.endsWith('.xsd')).forEach((f) => {
+    const xsd = fs.readFileSync(path.join(SCHEMA_DIRS[layout], f), 'utf8').replace(/(<xs:pattern value=")\^([^"]*)\$(")/g, '$1$2$3');
+    fs.writeFileSync(path.join(dir, f), xsd);
   });
-  return schemaDir;
+  schemaDirs[layout] = dir;
+  return dir;
 }
 
 function validate(xml, schema) {
+  const layout = /_v(1\.0[12])\.xsd$/.exec(schema)[1];
   const file = path.join(os.tmpdir(), `nfse-${crypto.randomUUID()}.xml`);
   fs.writeFileSync(file, xml);
   try {
-    execFileSync('xmllint', ['--noout', '--schema', path.join(schemas(), schema), file], { stdio: 'pipe' });
+    execFileSync('xmllint', ['--noout', '--schema', path.join(schemas(layout), schema), file], { stdio: 'pipe' });
   } catch (error) {
     throw new Error(String(error.stderr || error.message));
   } finally {
@@ -132,20 +135,37 @@ test('o municipio do responsavel vira codigo IBGE e a competencia nunca fica no 
   assert.equal(competenceDate('2027-02', now), '2026-12-21');
 });
 
-test('a DPS assinada passa no XSD oficial', { skip: !hasXmllint && 'xmllint ausente' }, () => {
+test('a DPS assinada passa no XSD oficial (homologação: leiaute 1.02 da NT 009)', { skip: !hasXmllint && 'xmllint ausente' }, () => {
   const { xml } = signedDps();
-  validate(xml, 'DPS_v1.01.xsd');
+  validate(xml, 'DPS_v1.02.xsd');
+  assert.match(xml, /<DPS xmlns="[^"]+" versao="1\.02">/);
+  assert.match(xml, /<tpEmit>1<\/tpEmit><finNFSe>0<\/finNFSe><cLocEmi>/);
+  assert.match(xml, /<\/toma><indDest>0<\/indDest><serv>/);
   assert.match(xml, /<toma><CPF>52998224725<\/CPF><xNome>Maria &amp; Oliveira &lt;Mãe&gt;<\/xNome><end><endNac><cMun>1505536<\/cMun><CEP>68515000<\/CEP>/);
   assert.match(xml, /<regTrib><opSimpNac>3<\/opSimpNac><regApTribSN>1<\/regApTribSN><regEspTrib>0<\/regEspTrib><\/regTrib>/);
   assert.doesNotMatch(xml, /<pAliq>/); // Simples: aliquota vem do municipio
 });
 
+test('em produção a DPS segue no leiaute 1.01 (endpoint /SefinNacional da transição)', { skip: !hasXmllint && 'xmllint ausente' }, () => {
+  const p = provider(undefined, { fiscalConfig: { ...school.fiscalConfig, environment: 'production' } });
+  const { xml } = p.signDps(p.buildDps(payload, 10), certificate);
+  validate(xml, 'DPS_v1.01.xsd');
+  assert.doesNotMatch(xml, /finNFSe|indDest/);
+  assert.equal(dpsXml.layoutFor('production', { FISCAL_NFSE_PRODUCTION_LAYOUT: '1.02' }), '1.02');
+  assert.equal(dpsXml.layoutFor('homologation', {}), '1.02');
+});
+
 test('o pedido de cancelamento assinado passa no XSD oficial', { skip: !hasXmllint && 'xmllint ausente' }, () => {
-  const accessKey = '1'.repeat(50);
-  const { id, inf } = dpsXml.buildInfCancellation({
+  const build = (accessKey) => dpsXml.buildInfCancellation({
     environment: 2, accessKey, authorDocument: CNPJ, reason: 'Valor da mensalidade lançado errado.', at: new Date(),
   });
-  validate(dpsXml.wrapCancellation(signElement(inf, id, certificate)), 'pedRegEvento_v1.01.xsd');
+  const legacy = build('1'.repeat(50));
+  validate(dpsXml.wrapCancellation(signElement(legacy.inf, legacy.id, certificate)), 'pedRegEvento_v1.01.xsd');
+  // Na 1.02 a chave de acesso pode ter letras.
+  const key = `150553621${CNPJ}${"1".repeat(22)}ABCD7`;
+  assert.equal(key.length, 50);
+  const current = build(key);
+  validate(dpsXml.wrapCancellation(signElement(current.inf, current.id, certificate), '1.02'), 'pedRegEvento_v1.02.xsd');
 });
 
 test('a assinatura confere numa canonicalizacao independente (lxml, C14N exclusiva)', { skip: !hasLxml && 'lxml ausente' }, () => {
