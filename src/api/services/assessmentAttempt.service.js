@@ -5,6 +5,7 @@ const Student = require('../models/student.model');
 // 👇 IMPORTANTE: Importe o model de Matrícula
 // Verifique se o nome do arquivo é 'enrollment.model' ou 'enrollments.model' na sua pasta
 const Enrollment = require('../models/enrollment.model'); 
+const { pickCurrentEnrollment } = require('../utils/currentEnrollment.util');
 
 class AssessmentAttemptService {
 
@@ -13,10 +14,10 @@ class AssessmentAttemptService {
 
         // 1. Busca Matrícula Ativa na coleção 'enrollments'
         // Baseado no seu print, o campo que liga é 'student' e o status é 'Ativa'
-        const enrollment = await Enrollment.findOne({ 
-            student: studentId, 
-            status: 'Ativa' 
-        });
+        const enrollment = pickCurrentEnrollment(await Enrollment.find({
+            student: studentId,
+            status: 'Ativa'
+        }));
 
         if (!enrollment) {
             console.log('⚠️ [Service] Nenhuma matrícula ATIVA encontrada para este aluno.');

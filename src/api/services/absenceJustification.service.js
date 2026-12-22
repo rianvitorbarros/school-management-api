@@ -7,6 +7,7 @@ const GuardianAccessLink = require('../models/guardianAccessLink.model');
 const Student = require('../models/student.model');
 const appEmitter = require('../../loaders/eventEmitter');
 const AppNotificationService = require('./appNotification.service');
+const { pickCurrentEnrollment } = require('../utils/currentEnrollment.util');
 
 const DEFAULT_JUSTIFICATION_DEADLINE_DAYS = Number(
   process.env.ATTENDANCE_JUSTIFICATION_DEADLINE_DAYS || 3
@@ -540,13 +541,11 @@ async function resolveStudentClassSnapshot(schoolId, studentId) {
     : null;
 
   if (!classDoc) {
-    const activeEnrollment = await Enrollment.findOne({
+    const activeEnrollment = pickCurrentEnrollment(await Enrollment.find({
       student: student._id,
       school_id: schoolId,
       status: 'Ativa',
-    })
-      .sort({ academicYear: -1, createdAt: -1 })
-      .populate('class', 'name');
+    }).populate('class', 'name'));
 
     classDoc = activeEnrollment?.class || null;
     classId = classDoc?._id || null;
