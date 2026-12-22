@@ -3,6 +3,7 @@ const multer = require('multer');
 const router = express.Router();
 const invoiceController = require('../controllers/invoice.controller');
 const { verifyToken } = require('../middlewares/auth.middleware');
+const { requireFinanceManager, requireFinanceStaff } = require('../utils/financePermission.util');
 
 const manualPaymentReceiptUpload = multer({
   storage: multer.memoryStorage(),
@@ -46,8 +47,19 @@ router.get('/debug/cora/:externalId', invoiceController.debugCora);
 
 // Rotas Específicas
 router.get('/student/:studentId', invoiceController.getByStudent);
+// Anos, turma e valor sugerido para cobrar o aluno (Nova Cobranca e recibo)
+router.get('/student/:studentId/billing-context', requireFinanceStaff, invoiceController.getBillingContext);
+// Mensalidade ja paga: registra sem gerar Pix nem boleto
+router.post(
+  '/paid',
+  requireFinanceManager,
+  manualPaymentReceiptUpload.single('receipt'),
+  invoiceController.registerPaid
+);
+router.post('/:id/manual-payment/reverse', requireFinanceManager, invoiceController.reverseManualPayment);
 router.post(
   '/:id/manual-payment',
+  requireFinanceManager,
   manualPaymentReceiptUpload.single('receipt'),
   invoiceController.registerManualPayment
 );

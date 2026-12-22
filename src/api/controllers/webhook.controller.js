@@ -550,7 +550,7 @@ class WebhookController {
       const invResult = await InvoiceService.handlePaymentWebhook(paymentId, 'MERCADO_PAGO', null);
 
       if (invResult.processed) {
-        this._emitEvents(invResult.invoice, 'invoice');
+        if (!invResult.ignored) this._emitEvents(invResult.invoice, 'invoice');
         return;
       }
 
@@ -604,7 +604,7 @@ class WebhookController {
 
     try {
       const invResult = await InvoiceService.handlePaymentWebhook(finalResourceId, 'CORA', statusRaw);
-      if (invResult.processed) {
+      if (invResult.processed && !invResult.ignored) {
         this._emitEvents(invResult.invoice, 'invoice');
       }
     } catch (error) {

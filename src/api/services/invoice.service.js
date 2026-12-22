@@ -7,7 +7,11 @@ const whatsappService = require('./whatsapp.service.js');
 const NotificationService = require('./notification.service.js');
 const financeRuntime = require('./school-finance.runtime.js');
 const GatewayFactory = require('../gateways/gateway.factory.js');
+const AuditLog = require('../models/auditLog.model.js');
+const FiscalDocument = require('../models/fiscalDocument.model.js');
+const invoiceCompetenceService = require('./invoiceCompetence.service.js');
 const tutorFinancialScoreService = require('./tutorFinancialScore.service.js');
+const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 const axios = require('axios');
 const https = require('https');
@@ -16,6 +20,17 @@ const {
   normalizeBarcode,
   normalizeDigitableLine,
 } = require('../utils/boleto.util');
+const { inferInvoiceCategory } = require('../utils/fiscalInvoice.util');
+const {
+  CATEGORY_NAMES,
+  activeCompetenceKey,
+  brazilDay,
+  chargeName,
+  competenceFromDueDate,
+  dueDateFor,
+  isCompetence,
+  yearOf,
+} = require('../utils/invoiceCompetence.util');
 
 const FINANCE_VERBOSE_LOGS = process.env.FINANCE_VERBOSE_LOGS === 'true';
 const financeDebugLog = (...args) => {
@@ -82,6 +97,11 @@ class InvoiceService {
       .populate('financialTutorId');
 
     if (!student) throw new Error('Aluno não encontrado ou não pertence a esta escola.');
+
+    // Confere a duplicidade antes de falar com o banco: nenhum Pix ou boleto
+    // e criado para um mes que ja foi gerado ou pago.
+    const charge = this._resolveCharge(invoiceData, { schoolId, studentId });
+    if (charge.competence) await invoiceCompetenceService.assertAvailable(charge);
 
     const rawAddr = student.address || {};
     let cleanZip = (rawAddr.zipCode || rawAddr.cep || '').replace(/\D/g, '');
@@ -177,6 +197,7 @@ class InvoiceService {
         tutor: linkedTutorId,
         school_id: schoolId,
         description,
+        ...this._competenceFields(charge),
         value: value,
         dueDate: dueDate,
         status: 'pending',
@@ -192,7 +213,24 @@ class InvoiceService {
         mp_ticket_url: result.boleto_url
       });
 
-      await newInvoice.save();
+      try {
+        await newInvoice.save();
+      } catch (saveError) {
+        if (!invoiceCompetenceService.isDuplicateKey(saveError)) throw saveError;
+        // Outra pessoa gerou o mesmo mes ao mesmo tempo: o boleto/Pix que
+        // acabou de ser criado nao pode ficar ativo no banco.
+        const canceled = await this._cancelOnGateway(gateway, result.external_id);
+        const duplicate = await invoiceCompetenceService.duplicateKeyError({
+          ...charge, category: charge.category || 'other',
+        });
+        if (canceled.status === 'failed') {
+          console.error('❌ [InvoiceService] Cobrança duplicada ficou ativa no banco', {
+            schoolId: String(schoolId), gateway: result.gateway, externalId: result.external_id,
+          });
+          duplicate.message += ' Uma segunda cobrança pode ter ficado ativa no banco; confira antes de continuar.';
+        }
+        throw duplicate;
+      }
       financeRuntime.invalidateSchool(schoolId);
       NotificationService.invalidateForecastCache({ schoolId });
 
@@ -233,9 +271,284 @@ class InvoiceService {
 
     } catch (error) {
       console.error('❌ [InvoiceService] ERRO Create Invoice (Raw):', error.message);
+      if (invoiceCompetenceService.isConflict(error)) throw error;
       const friendlyError = this._translateGatewayError(error, payerName);
       throw new Error(friendlyError);
     }
+  }
+
+  /**
+   * Competencia e tipo da cobranca. Versoes antigas do app nao enviam esses
+   * campos: a competencia sai do vencimento e o tipo, da descricao.
+   */
+  _resolveCharge(data = {}, { schoolId, studentId }) {
+    const description = String(data.description || '');
+    if (data.category && !CATEGORY_NAMES[data.category]) {
+      throw createServiceError('Tipo de cobrança inválido.', 'INVOICE_CATEGORY_INVALID', 400);
+    }
+    if (data.competence && !isCompetence(data.competence)) {
+      throw createServiceError('Informe o mês de referência no formato AAAA-MM.', 'INVOICE_COMPETENCE_INVALID', 400);
+    }
+    const inferred = inferInvoiceCategory({ description });
+    return {
+      schoolId,
+      studentId,
+      description,
+      competence: data.competence || competenceFromDueDate(data.dueDate),
+      // Tipo desconhecido fica sem gravar, para continuar conflitando com mensalidade.
+      category: data.category || (inferred === 'other' ? undefined : inferred),
+    };
+  }
+
+  _competenceFields({ competence, category }) {
+    if (!competence) return { category };
+    return {
+      category,
+      competence,
+      academicYear: yearOf(competence),
+      activeCompetenceKey: activeCompetenceKey(competence, category || 'other'),
+    };
+  }
+
+  /** Cancela o boleto/Pix no banco sem lancar erro; devolve o que aconteceu. */
+  async _cancelOnGateway(gatewayClient, externalId) {
+    try {
+      const result = await gatewayClient.cancelInvoice(externalId);
+      // O gateway do Mercado Pago engole a falha e devolve null.
+      if (!result) throw new Error('O banco não confirmou o cancelamento.');
+      return { status: 'success', providerStatus: result.providerStatus || result.status || null, error: null };
+    } catch (error) {
+      return { status: 'failed', providerStatus: null, error: error?.message || 'Falha ao cancelar no banco.' };
+    }
+  }
+
+  /** Cancela no banco o boleto/Pix de uma fatura recebida por fora. */
+  async _cancelInvoiceCharge(invoice, schoolId) {
+    const gateway = String(invoice.gateway || '').toLowerCase();
+    const externalId = String(invoice.external_id);
+    let result;
+    try {
+      const query = School.findById(schoolId);
+      const school = gateway === 'mercadopago'
+        ? await query.select('+mercadoPagoConfig.prodAccessToken').lean()
+        : await query.lean();
+      const client = await GatewayFactory.create(school, gateway === 'cora' ? 'CORA' : 'MERCADOPAGO');
+      result = await this._cancelOnGateway(client, externalId);
+    } catch (error) {
+      result = { status: 'failed', providerStatus: null, error: error?.message || 'Falha ao acessar o banco.' };
+    }
+    if (result.status === 'failed') {
+      console.error('❌ [InvoiceService] Falha ao cancelar no banco a cobrança recebida por fora', {
+        invoiceId: String(invoice._id), gateway, externalId, message: result.error,
+      });
+    }
+    return result;
+  }
+
+  _hasGatewayCharge(invoice) {
+    return ['cora', 'mercadopago'].includes(String(invoice.gateway || '').toLowerCase()) && Boolean(invoice.external_id);
+  }
+
+  /** Quem fez, quando e quanto. A propria fatura tambem guarda autor e data. */
+  async _auditPayment({ schoolId, actor, invoiceId, action, previous, current, reason }) {
+    const actorId = this._getActorId(actor);
+    if (!actorId) return;
+    try {
+      await AuditLog.create({
+        school: schoolId, actor: actorId, entity: 'Invoice', entityId: invoiceId, action, changes: { previous, current }, reason,
+      });
+    } catch (error) {
+      console.error('⚠️ [InvoiceService] Falha ao gravar o log do pagamento:', { invoiceId: String(invoiceId), message: error.message });
+    }
+  }
+
+  /** O score so considera o que ja venceu; competencia futura nao mexe nele. */
+  async _refreshScoreIfDue(invoice, schoolId) {
+    if (!invoice.tutor || (invoice.dueDate && new Date(invoice.dueDate) > new Date())) return;
+    try {
+      await tutorFinancialScoreService.calculateTutorScore(invoice.tutor, schoolId);
+    } catch (error) {
+      console.error('⚠️ [InvoiceService] Erro ao recalcular score após pagamento manual:', error.message);
+    }
+  }
+
+  async _resolvePaidInvoiceTutor(student, tutorId, schoolId) {
+    if (student.financialResp === 'STUDENT') return null;
+    const targetId = tutorId || student.financialTutorId;
+    if (!targetId) {
+      throw createServiceError('O aluno não tem responsável financeiro definido.', 'FINANCIAL_TUTOR_REQUIRED', 400);
+    }
+    const linked = [student.financialTutorId, ...(student.tutors || []).map((item) => item.tutorId)]
+      .some((id) => id && String(id) === String(targetId));
+    const tutor = linked ? await Tutor.findOne({ _id: targetId, school_id: schoolId }).select('_id').lean() : null;
+    if (!tutor) {
+      throw createServiceError('O responsável informado não está vinculado a este aluno.', 'FINANCIAL_TUTOR_INVALID', 400);
+    }
+    return tutor._id;
+  }
+
+  /**
+   * Registra uma cobranca ja recebida por fora. Nao fala com o Mercado Pago
+   * nem com a Cora e nao envia mensagem ao responsavel.
+   */
+  async registerPaidInvoice(payload = {}, schoolId, actor = {}, receiptFile = null) {
+    const paymentData = this._normalizeManualPaymentData(payload, receiptFile);
+    const { studentId, competence, tutorId } = payload;
+    const category = payload.category || 'tuition';
+    if (!isCompetence(competence)) {
+      throw createServiceError('Informe o mês e o ano de referência.', 'INVOICE_COMPETENCE_INVALID', 400);
+    }
+    if (!CATEGORY_NAMES[category]) {
+      throw createServiceError('Tipo de cobrança inválido.', 'INVOICE_CATEGORY_INVALID', 400);
+    }
+
+    const student = mongoose.isValidObjectId(studentId)
+      ? await Student.findOne({ _id: studentId, school_id: schoolId })
+        .select('fullName financialResp financialTutorId tutors').lean()
+      : null;
+    if (!student) throw createServiceError('Aluno não encontrado.', 'STUDENT_NOT_FOUND', 404);
+
+    const year = yearOf(competence);
+    const linkedTutorId = await this._resolvePaidInvoiceTutor(student, tutorId, schoolId);
+    await invoiceCompetenceService.assertYearAllowed({ schoolId, studentId, year });
+
+    const customDescription = String(payload.description || '').trim();
+    const name = chargeName(category, competence);
+    const description = customDescription
+      ? `${customDescription} - ${name.replace(`${CATEGORY_NAMES[category]} `, '')}`
+      : `${name} - ${student.fullName}`;
+    const charge = { schoolId, studentId, competence, category, description };
+    await invoiceCompetenceService.assertAvailable(charge);
+
+    const invoice = new Invoice({
+      student: studentId,
+      tutor: linkedTutorId || undefined,
+      school_id: schoolId,
+      schoolYear: await invoiceCompetenceService.findSchoolYearId(schoolId, year),
+      description,
+      ...this._competenceFields(charge),
+      value: paymentData.amount,
+      dueDate: dueDateFor(competence, Number.parseInt(payload.dueDay, 10) || 10),
+      gateway: 'manual',
+    });
+    this._applyManualPayment(invoice, paymentData, actor);
+
+    try {
+      await invoice.save();
+    } catch (error) {
+      if (invoiceCompetenceService.isDuplicateKey(error)) throw await invoiceCompetenceService.duplicateKeyError(charge);
+      throw error;
+    }
+
+    financeRuntime.invalidateSchool(schoolId);
+    NotificationService.invalidateForecastCache({ schoolId });
+    await this._auditPayment({
+      schoolId, actor, invoiceId: invoice._id, action: 'CREATE', previous: null,
+      current: this._paymentSnapshot(invoice), reason: 'MANUAL_PAYMENT_REGISTERED',
+    });
+    await this._refreshScoreIfDue(invoice, schoolId);
+
+    return this.getInvoiceById(invoice._id, schoolId);
+  }
+
+  _paymentSnapshot(invoice) {
+    return {
+      student: String(invoice.student?._id || invoice.student || ''),
+      description: invoice.description,
+      competence: invoice.competence || competenceFromDueDate(invoice.dueDate),
+      status: invoice.status,
+      value: invoice.value,
+      paidAmount: invoice.paidAmount,
+      paidAt: invoice.paidAt,
+      paymentMethod: invoice.paymentMethod,
+      gateway: invoice.gateway,
+      externalId: invoice.external_id || null,
+    };
+  }
+
+  _applyManualPayment(invoice, paymentData, actor) {
+    invoice.status = 'paid';
+    invoice.paidAt = paymentData.paidAt;
+    invoice.paidAmount = paymentData.amount;
+    invoice.paymentMethod = paymentData.method;
+    invoice.manualPayment = {
+      enabled: true,
+      method: paymentData.method,
+      paidAt: paymentData.paidAt,
+      amount: paymentData.amount,
+      note: paymentData.note,
+      receiptUrl: paymentData.receipt
+        ? `/api/invoices/${invoice._id}/manual-payment/receipt`
+        : paymentData.receiptUrl,
+      receiptFileName: paymentData.receiptFileName,
+      receiptMimeType: paymentData.receiptMimeType,
+      receiptSize: paymentData.receiptSize,
+      receiptData: paymentData.receipt?.data || undefined,
+      registeredBy: this._getActorId(actor),
+      registeredAt: new Date(),
+    };
+  }
+
+  /**
+   * Estorna um pagamento registrado manualmente. A fatura fica cancelada, com
+   * o registro original preservado, e o mes volta a ficar disponivel.
+   */
+  async reverseManualPayment(invoiceId, schoolId, payload = {}, actor = {}) {
+    const reason = String(payload?.reason || '').trim();
+    if (!reason) {
+      throw createServiceError('Informe o motivo do estorno.', 'REVERSAL_REASON_REQUIRED', 400);
+    }
+    const invoice = await Invoice.findOne({ _id: invoiceId, school_id: schoolId });
+    if (!invoice) throw createServiceError('Fatura não encontrada', 'INVOICE_NOT_FOUND', 404);
+    if (invoice.status !== 'paid' || !invoice.manualPayment?.enabled) {
+      throw createServiceError(
+        'Só é possível estornar um pagamento registrado manualmente.', 'MANUAL_PAYMENT_NOT_FOUND', 409
+      );
+    }
+    if (await FiscalDocument.exists({ school_id: schoolId, invoices: invoice._id, active: true })) {
+      throw createServiceError(
+        'Esta cobrança tem nota fiscal ativa. Cancele a nota antes de estornar o pagamento.',
+        'INVOICE_HAS_FISCAL_DOCUMENT', 409
+      );
+    }
+
+    // O boleto/Pix que nao foi cancelado na baixa nao pode sobrar ativo.
+    let gatewayWarning = null;
+    if (this._hasGatewayCharge(invoice) && invoice.gatewaySync?.cancelStatus !== 'success') {
+      const canceled = await this._cancelInvoiceCharge(invoice, schoolId);
+      invoice.gatewaySync = this._buildGatewaySyncPatch({
+        provider: String(invoice.gateway).toLowerCase(),
+        externalId: String(invoice.external_id),
+        providerStatus: canceled.providerStatus,
+        cancelStatus: canceled.status,
+        cancelReason: 'payment_reversed',
+        lastError: canceled.error,
+      });
+      if (canceled.status === 'failed') {
+        gatewayWarning = 'Pagamento estornado, mas o boleto/Pix original ainda pode estar ativo no banco. Verifique antes de gerar outra cobrança.';
+      }
+    }
+
+    const previous = this._paymentSnapshot(invoice);
+    const actorId = this._getActorId(actor);
+    const now = new Date();
+    invoice.status = 'canceled';
+    invoice.cancellation = { reason: 'payment_reversed', note: reason, requestedBy: actorId, requestedAt: now };
+    invoice.manualPayment.enabled = false;
+    invoice.manualPayment.reversedBy = actorId;
+    invoice.manualPayment.reversedAt = now;
+    invoice.manualPayment.reversalReason = reason;
+    await invoice.save();
+
+    financeRuntime.invalidateSchool(schoolId);
+    NotificationService.invalidateForecastCache({ schoolId });
+    await this._auditPayment({
+      schoolId, actor, invoiceId: invoice._id, action: 'UPDATE', previous,
+      current: { ...this._paymentSnapshot(invoice), reversalReason: reason }, reason: 'MANUAL_PAYMENT_REVERSED',
+    });
+    await this._refreshScoreIfDue(invoice, schoolId);
+
+    return { invoice: await this.getInvoiceById(invoice._id, schoolId) || invoice, gatewayWarning };
   }
 
   async resendNotification(invoiceId, schoolId) {
@@ -708,6 +1021,13 @@ class InvoiceService {
         400
       );
     }
+    if (brazilDay(paidAt) > brazilDay()) {
+      throw createServiceError(
+        'A data do pagamento não pode ser futura.',
+        'MANUAL_PAYMENT_PAID_AT_FUTURE',
+        400
+      );
+    }
 
     const amount = Math.round(Number(payload?.amount));
     if (!Number.isFinite(amount) || amount <= 0) {
@@ -757,75 +1077,44 @@ class InvoiceService {
 
     const gateway = String(invoice.gateway || '').toLowerCase();
     const externalId = invoice.external_id ? String(invoice.external_id) : null;
-    const shouldCancelCora =
-      paymentData.cancelGatewayInvoice && gateway === 'cora' && !!externalId;
-
-    let gatewayCancelStatus = shouldCancelCora ? 'pending' : 'not_needed';
-    let gatewayProviderStatus = null;
-    let gatewayLastError = null;
-    let gatewayWarning = null;
-
-    if (shouldCancelCora) {
-      try {
-        const school = await School.findById(schoolId).lean();
-        const gatewayClient = await GatewayFactory.create(school, 'CORA');
-        const gatewayResult = await gatewayClient.cancelInvoice(externalId);
-        gatewayCancelStatus = 'success';
-        gatewayProviderStatus = gatewayResult?.providerStatus || gatewayResult?.status || null;
-      } catch (error) {
-        gatewayCancelStatus = 'failed';
-        gatewayLastError = error?.message || 'Falha ao cancelar boleto Cora.';
-        gatewayWarning =
-          'Pagamento registrado, mas o boleto Cora ainda pode estar ativo. Verifique ou reprocesse o cancelamento no gateway.';
-
-        console.error('❌ [InvoiceService] Baixa manual registrada com falha ao cancelar Cora', {
-          invoiceId: String(invoice._id),
-          externalId,
-          message: gatewayLastError,
-        });
-      }
-    }
-
-    invoice.status = 'paid';
-    invoice.paidAt = paymentData.paidAt;
-    invoice.paidAmount = paymentData.amount;
-    invoice.paymentMethod = paymentData.method;
-    invoice.manualPayment = {
-      enabled: true,
-      method: paymentData.method,
-      paidAt: paymentData.paidAt,
-      amount: paymentData.amount,
-      note: paymentData.note,
-      receiptUrl: paymentData.receipt
-        ? `/api/invoices/${invoice._id}/manual-payment/receipt`
-        : paymentData.receiptUrl,
-      receiptFileName: paymentData.receiptFileName,
-      receiptMimeType: paymentData.receiptMimeType,
-      receiptSize: paymentData.receiptSize,
-      receiptData: paymentData.receipt?.data || undefined,
-      registeredBy: this._getActorId(actor),
-      registeredAt: new Date(),
-    };
-    invoice.gatewaySync = this._buildGatewaySyncPatch({
+    const shouldCancelCharge = paymentData.cancelGatewayInvoice && this._hasGatewayCharge(invoice);
+    const buildSync = ({ status, providerStatus = null, error = null }) => this._buildGatewaySyncPatch({
       provider: gateway || 'manual',
       externalId,
-      providerStatus: gatewayProviderStatus,
-      cancelStatus: gatewayCancelStatus,
-      cancelReason: shouldCancelCora ? 'paid_outside_gateway' : null,
-      lastError: gatewayLastError,
+      providerStatus,
+      cancelStatus: status,
+      cancelReason: shouldCancelCharge ? 'paid_outside_gateway' : null,
+      lastError: error,
     });
 
+    const previous = this._paymentSnapshot(invoice);
+    this._applyManualPayment(invoice, paymentData, actor);
+    invoice.gatewaySync = buildSync({ status: shouldCancelCharge ? 'pending' : 'not_needed' });
+    // Grava como paga antes de cancelar no banco: o aviso de cancelamento que
+    // o banco envia em seguida ja encontra a fatura paga e e ignorado.
     await invoice.save();
+
+    let gatewayCancelStatus = 'not_needed';
+    let gatewayWarning = null;
+    if (shouldCancelCharge) {
+      const canceled = await this._cancelInvoiceCharge(invoice, schoolId);
+      gatewayCancelStatus = canceled.status;
+      if (canceled.status === 'failed') {
+        const label = gateway === 'cora' ? 'boleto Cora' : 'Pix do Mercado Pago';
+        gatewayWarning =
+          `Pagamento registrado, mas o ${label} ainda pode estar ativo. Verifique ou reprocesse o cancelamento no gateway.`;
+      }
+      invoice.gatewaySync = buildSync(canceled);
+      await invoice.save();
+    }
+
     financeRuntime.invalidateSchool(schoolId);
     NotificationService.invalidateForecastCache({ schoolId });
-
-    if (invoice.tutor) {
-      try {
-        await tutorFinancialScoreService.calculateTutorScore(invoice.tutor, schoolId);
-      } catch (scoreError) {
-        console.error('⚠️ [InvoiceService] Erro ao recalcular score após baixa manual:', scoreError.message);
-      }
-    }
+    await this._auditPayment({
+      schoolId, actor, invoiceId: invoice._id, action: 'UPDATE', previous,
+      current: this._paymentSnapshot(invoice), reason: 'MANUAL_PAYMENT_REGISTERED',
+    });
+    await this._refreshScoreIfDue(invoice, schoolId);
 
     const updatedInvoice = await this.getInvoiceById(invoice._id, schoolId) || invoice;
 
@@ -899,6 +1188,7 @@ class InvoiceService {
     }
 
     let novoStatus = invoice.status;
+    let providerConfirmedPayment = false;
 
     const statusPago = ['approved', 'paid', 'COMPLETED', 'LIQUIDATED', 'PAID'];
     const statusCancelado = ['cancelled', 'rejected', 'CANCELED', 'canceled', 'CANCELLED'];
@@ -909,9 +1199,40 @@ class InvoiceService {
 
       if (statusPago.includes(s) || statusPago.includes(sl) || sl === 'paid') {
         novoStatus = 'paid';
+        providerConfirmedPayment = true;
       } else if (statusCancelado.includes(s) || statusCancelado.includes(sl)) {
         novoStatus = 'canceled';
       }
+    }
+
+    // Fatura paga nao volta a cancelada: ao dar baixa manual o proprio sistema
+    // cancela o boleto/Pix, e o banco avisa esse cancelamento logo depois.
+    if (invoice.status === 'paid' && novoStatus === 'canceled') {
+      financeDebugLog(`🟡 [handlePaymentWebhook ${hookRunId}] Cancelamento ignorado: fatura já paga`, {
+        invoiceId: String(invoice._id),
+      });
+      return { processed: true, updated: false, ignored: true, invoice, newStatus: 'paid' };
+    }
+
+    // Com baixa manual, os avisos do banco nao alteram a fatura nem geram
+    // agradecimento. Se ele tambem confirmar pagamento, pode ter sido em dobro.
+    if (invoice.status === 'paid' && invoice.manualPayment?.enabled) {
+      if (providerConfirmedPayment) {
+        console.warn(`⚠️ [handlePaymentWebhook ${hookRunId}] Possível pagamento em dobro`, {
+          invoiceId: String(invoice._id), externalId: String(externalId), providerName,
+        });
+        invoice.gatewaySync = this._buildGatewaySyncPatch({
+          provider: String(invoice.gateway || '').toLowerCase(),
+          externalId: String(externalId),
+          providerStatus: 'paid',
+          cancelStatus: 'failed',
+          cancelReason: 'paid_outside_gateway',
+          lastError: 'O banco também confirmou o pagamento desta cobrança. Verifique se houve pagamento em dobro.',
+        });
+        await invoice.save();
+        financeRuntime.invalidateSchool(invoice.school_id);
+      }
+      return { processed: true, updated: false, ignored: true, invoice, newStatus: 'paid' };
     }
 
     const paidAtParsed = this._parseProviderDateValue(paidAtRaw);
