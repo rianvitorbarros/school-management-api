@@ -134,7 +134,8 @@ suite('confirmar: ficha, Rematrículas, Ocupação e cobrança do próximo ano f
   const row = panel.rows.find((item) => item.id === String(ninthA._id));
   assert.deepEqual([row.confirmed, row.approved, row.available], [1, 0, 29]);
   const options = await service.options(schoolId, String(student._id));
-  assert.equal(options.classes.find((item) => item.selected).name, '9º ano A');
+  const reserved = options.classes.find((item) => item.selected);
+  assert.deepEqual([reserved.name, reserved.available], ['9º ano A', row.available]);
 
   await competence.assertYearAllowed({ schoolId, studentId: student._id, year: NEXT });
   const billing = await competence.billingContext(schoolId, student._id);

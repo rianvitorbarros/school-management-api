@@ -189,7 +189,7 @@ class PreEnrollmentService {
     const docs = await Class.find({ school_id: schoolId, schoolYear: targetYear, status: { $in: OPEN_CLASS_STATUS } })
       .select('name level grade shift capacity monthlyFee').lean();
     const [occupied, waiting, registrations, overdue, invoices, fees] = await Promise.all([
-      seats.occupied(schoolId, docs.map((item) => item._id), { exceptStudentId: studentId }),
+      seats.occupied(schoolId, docs.map((item) => item._id)),
       ReEnrollmentRequest.find({
         school_id: schoolId, academicYearTo: targetYear, status: { $in: ACTIVE_STATUS },
         approvalEnrollmentId: null, studentId: { $ne: studentId },
