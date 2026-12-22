@@ -50,6 +50,7 @@ function presentConfig(school) {
       cnae: fiscal.taxation?.cnae || null,
       issRate: Number.isFinite(fiscal.taxation?.issRate) ? fiscal.taxation.issRate : null,
       issWithheld: Boolean(fiscal.taxation?.issWithheld),
+      simplesTotalPercent: Number.isFinite(fiscal.taxation?.simplesTotalPercent) ? fiscal.taxation.simplesTotalPercent : null,
     },
     rules: {
       grouping: fiscal.rules?.grouping || 'per_invoice',
@@ -147,6 +148,16 @@ function buildUpdate(payload = {}) {
     }
   }
   if (taxation.issWithheld !== undefined) put('taxation.issWithheld', Boolean(taxation.issWithheld));
+  if (taxation.simplesTotalPercent !== undefined) {
+    if (taxation.simplesTotalPercent === null || taxation.simplesTotalPercent === '') put('taxation.simplesTotalPercent', null);
+    else {
+      const percent = Number(String(taxation.simplesTotalPercent).replace(',', '.'));
+      if (!Number.isFinite(percent) || percent <= 0 || percent >= 100) {
+        throw invalid('Alíquota do Simples Nacional deve ser maior que 0 e menor que 100%.', 'taxation.simplesTotalPercent');
+      }
+      put('taxation.simplesTotalPercent', Math.round(percent * 100) / 100);
+    }
+  }
 
   const rules = payload.rules || {};
   if (rules.grouping !== undefined) {
