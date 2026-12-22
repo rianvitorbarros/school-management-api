@@ -332,7 +332,7 @@ function registerAppListeners() {
         );
     });
 
-    ['re_enrollment:created', 're_enrollment:approved', 're_enrollment:rejected'].forEach((eventName) => {
+    ['re_enrollment:created', 're_enrollment:approved', 're_enrollment:rejected', 're_enrollment:updated'].forEach((eventName) => {
         appEmitter.on(eventName, (payload) => {
             broadcast({ type: eventName, payload }, payload.schoolId || payload.school_id);
         });

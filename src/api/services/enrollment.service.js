@@ -2,6 +2,7 @@ const Enrollment = require('../models/enrollment.model');
 const Student = require('../models/student.model');
 const Class = require('../models/class.model');
 const enrollmentOfferService = require('./enrollmentOffer.service');
+const { withEnrollmentLock } = require('../utils/enrollmentLock.util');
 const {
   ensureClassAccess,
   getAccessibleClassIds,
@@ -40,7 +41,11 @@ function normalizeFilter(filter = {}) {
 }
 
 class EnrollmentService {
-  async createEnrollment(enrollmentData, schoolId) {
+  createEnrollment(enrollmentData, schoolId) {
+    return withEnrollmentLock(schoolId, () => this._createEnrollment(enrollmentData, schoolId));
+  }
+
+  async _createEnrollment(enrollmentData, schoolId) {
     const {
       studentId,
       classId,

@@ -279,7 +279,7 @@ class PublicReEnrollmentService {
       return { request, created: true, protocol: protocolOf(request) };
     } catch (error) {
       if (error?.code !== 11000) throw error;
-      const existing = await ReEnrollmentRequest.findOne({ school_id: schoolId, studentId, academicYearTo: period.academicYearTo, status: 'PENDING' });
+      const existing = await ReEnrollmentRequest.findOne({ school_id: schoolId, studentId, academicYearTo: period.academicYearTo, status: { $in: ['PENDING', 'APPROVED'] } });
       if (existing) return { request: existing, created: false, protocol: protocolOf(existing) };
       throw error;
     }
