@@ -27,6 +27,7 @@ const eventSchema = new Schema(
         'rejected',
         'retry_requested',
         'cancel_requested',
+        'cancel_rejected',
         'canceled',
         'delivery_requested',
         'external_payment_declared', 'manual_item_declared',

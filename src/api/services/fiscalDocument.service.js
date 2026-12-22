@@ -795,8 +795,12 @@ async function cancel(context, id, { reason, reasonCode } = {}) {
   }
   const school = await School.findById(context.schoolId).select('name cnpj fiscalConfig').lean();
   document.events.push({ type: 'cancel_requested', actor: context.actorId, message: text });
-  // Nota de teste se cancela no emissor de teste, mesmo que a escola ja use outro.
-  const provider = document.provider === 'simulated' ? new SimulatedFiscalProvider(school) : createFiscalProvider(school);
+  // Cancela no ambiente em que a nota saiu, mesmo que a escola ja tenha mudado
+  // (nota de homologacao nao pode ir para a producao, nem o contrario).
+  const sameEnvironment = { ...school, fiscalConfig: { ...(school.fiscalConfig || {}), environment: document.environment } };
+  const provider = document.provider === 'simulated'
+    ? new SimulatedFiscalProvider(sameEnvironment)
+    : createFiscalProvider(sameEnvironment);
   const code = [1, 2, 9].includes(Number(reasonCode)) ? Number(reasonCode) : 9;
   let result;
   try {
@@ -806,8 +810,18 @@ async function cancel(context, id, { reason, reasonCode } = {}) {
   }
 
   if (result.status !== 'canceled') {
-    await document.save();
-    throw fail(result.rejection?.message || 'O emissor recusou o cancelamento.', 'FISCAL_CANCEL_REJECTED', 409);
+    // Nota de homologacao nao tem valor fiscal: se a Receita nao cancelar,
+    // descarta no AcademyHub para liberar os meses (fica registrado).
+    if (document.environment !== 'homologation') {
+      await document.save();
+      throw fail(result.rejection?.message || 'O emissor recusou o cancelamento.', 'FISCAL_CANCEL_REJECTED', 409);
+    }
+    document.events.push({
+      type: 'cancel_rejected',
+      actor: context.actorId,
+      message: `Receita recusou o cancelamento em homologação (${result.rejection?.message || 'sem detalhe'}). Nota de teste descartada no AcademyHub.`,
+    });
+    result = { status: 'canceled', canceledAt: new Date() };
   }
   document.status = 'canceled';
   document.active = false;
