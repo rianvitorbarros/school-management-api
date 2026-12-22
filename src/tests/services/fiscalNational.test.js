@@ -48,7 +48,7 @@ const school = {
     environment: 'homologation',
     provider: 'national',
     issuer: { ibgeCityCode: '1505536' },
-    taxation: { taxRegime: 'simples_nacional', nationalTaxCode: '080101', issRate: 2 },
+    taxation: { taxRegime: 'simples_nacional', nationalTaxCode: '080101', nbsCode: '122012000', issRate: 2 },
     numbering: { series: '1', nextNumber: 10 },
   },
 };
@@ -150,6 +150,7 @@ test('a DPS assinada passa no XSD oficial (homologação: leiaute 1.02 da NT 009
   assert.match(xml, /<DPS xmlns="[^"]+" versao="1\.02">/);
   assert.match(xml, /<tpEmit>1<\/tpEmit><finNFSe>0<\/finNFSe><cLocEmi>/);
   assert.match(xml, /<\/toma><indDest>0<\/indDest><serv>/);
+  assert.match(xml, /<cTribNac>080101<\/cTribNac><cNBS>122012000<\/cNBS><xDescServ>/); // 1.02: NBS antes da descrição
   assert.match(xml, /<toma><CPF>52998224725<\/CPF><xNome>Maria &amp; Oliveira &lt;Mãe&gt;<\/xNome><end><endNac><cMun>1505536<\/cMun><CEP>68515000<\/CEP>/);
   assert.match(xml, /<regTrib><opSimpNac>3<\/opSimpNac><regApTribSN>1<\/regApTribSN><regEspTrib>0<\/regEspTrib><\/regTrib>/);
   assert.doesNotMatch(xml, /<pAliq>/); // Simples: aliquota vem do municipio
@@ -160,6 +161,7 @@ test('em produção a DPS segue no leiaute 1.01 (endpoint /SefinNacional da tran
   const { xml } = p.signDps(p.buildDps(payload, 10), certificate);
   validate(xml, 'DPS_v1.01.xsd');
   assert.doesNotMatch(xml, /finNFSe|indDest/);
+  assert.match(xml, /<\/xDescServ><cNBS>122012000<\/cNBS><\/cServ>/); // 1.01: NBS depois
   assert.equal(dpsXml.layoutFor('production', { FISCAL_NFSE_PRODUCTION_LAYOUT: '1.02' }), '1.02');
   assert.equal(dpsXml.layoutFor('homologation', {}), '1.02');
 });

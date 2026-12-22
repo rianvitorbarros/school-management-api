@@ -188,11 +188,13 @@ function buildInfDps(dps) {
     v102 ? text('indDest', 0) : '',
     group('serv', [
       group('locPrest', [text('cLocPrestacao', dps.service.placeCityCode)]),
+      // Na 1.02 o cNBS vem antes da descricao; na 1.01, depois.
       group('cServ', [
         text('cTribNac', dps.service.nationalTaxCode),
         text('cTribMun', dps.service.municipalTaxCode),
+        v102 ? text('cNBS', dps.service.nbsCode) : '',
         text('xDescServ', description),
-        text('cNBS', dps.service.nbsCode),
+        v102 ? '' : text('cNBS', dps.service.nbsCode),
       ]),
     ]),
     group('valores', [
