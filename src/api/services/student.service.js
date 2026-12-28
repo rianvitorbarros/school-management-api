@@ -8,6 +8,7 @@ const attendanceService = require('./attendance.service');
 const studentNoteService = require('./studentNote.service');
 const { ensureStudentEnrollmentAccess } = require('./classAccess.service');
 const { buildBirthDateKey, normalizeName } = require('../utils/guardianAccess.util');
+const { keepStoredCep } = require('../utils/address.util');
 
 const tutorPopulation = {
     path: 'tutors.tutorId', 
@@ -99,6 +100,9 @@ class StudentService {
         }
 
         if (tutorDoc) {
+            tutorPayload.address = this._normalizeTutorAddress(
+                keepStoredCep(tutorData.address, tutorDoc.address)
+            );
             Object.assign(tutorDoc, tutorPayload);
             await tutorDoc.save();
         } else {
@@ -569,6 +573,13 @@ class StudentService {
 
         if (Object.prototype.hasOwnProperty.call(updatePayload, 'birthDate')) {
             updatePayload.birthDateKey = buildBirthDateKey(updatePayload.birthDate);
+        }
+
+        if (updatePayload.address && typeof updatePayload.address === 'object') {
+            const stored = await Student.findOne({ _id: id, school_id: schoolId })
+                .select('address')
+                .lean();
+            updatePayload.address = keepStoredCep(updatePayload.address, stored?.address);
         }
 
         const tutorsFromFlutter = updatePayload.tutors;
