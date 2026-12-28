@@ -1,6 +1,7 @@
 // src/api/services/tutor.service.js
 const Tutor = require('../models/tutor.model');
 const tutorFinancialScoreService = require('./tutorFinancialScore.service');
+const { keepStoredCep } = require('../utils/address.util');
 
 class TutorService {
 
@@ -82,7 +83,9 @@ class TutorService {
 
             Object.keys(tutorData).forEach((key) => {
                 if (key !== 'financialScore') {
-                    tutor[key] = tutorData[key];
+                    tutor[key] = key === 'address'
+                        ? keepStoredCep(tutorData.address, tutor.address)
+                        : tutorData[key];
                 }
             });
 
